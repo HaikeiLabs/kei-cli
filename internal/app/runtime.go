@@ -18,6 +18,7 @@ var runtimeGroup = commandGroup{
 		{name: "bootstrap", summary: "Bootstrap the runtime"},
 		{name: "heartbeat", summary: "Send a runtime heartbeat"},
 		{name: "service", summary: "Manage the runtime service"},
+		{name: "update", summary: "Inspect desired and latest runtime releases"},
 	},
 }
 
@@ -33,6 +34,8 @@ func runRuntimeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 		return runRuntimeHeartbeatCommand(rest, stdout, stderr)
 	case "service":
 		return runServiceCommand(rest, stdout, stderr, client, store)
+	case "update":
+		return runRuntimeUpdateCommand(rest, stdout, stderr, client)
 	default:
 		panic("unexpected subcommand: " + sub)
 	}

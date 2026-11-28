@@ -69,19 +69,27 @@ Upgrade a deployed CLI in place from the official S3 release endpoint (no Go
 installation required):
 
 ```sh
-kei upgrade                         # latest stable release
+kei upgrade                         # latest stable, signed-manifest verified release
 kei upgrade --version 0.2.0         # pin a release (optional leading v accepted)
+kei upgrade apply --version 0.2.0   # explicitly apply a signed, versioned release
+kei runtime update inspect         # inspect desired, latest and minimum versions
 ```
 
-Upgrade independently resolves the latest published kei and kei-proxy releases,
-downloads matching macOS/Linux and amd64/arm64 archives, verifies their SHA-256
-checksums, then replaces `kei` and the sibling `kei-proxy`. `--version` pins only
-the kei CLI; the proxy is still upgraded to its latest published version. Both
-artifacts are fetched and verified before either binary is replaced. The
+`kei upgrade` resolves `latest.txt`; all three upgrade forms then require the
+versioned signed runtime manifest. They verify its detached signature against
+the pinned release-signing public-key fingerprint, check the selected archive
+against the signed SHA-256 and release checksums, then replace `kei` and the
+bundled sibling `kei-proxy`. `apply` is explicit-only and is the command used
+in desired-release notices. The no-argument spelling remains compatible for
+latest-release installs, but it is not a checksum-only fallback. Every upgrade
+fails closed if the manifest, signature, signer, or checksum is missing or
+invalid; historical releases without signed manifests are not supported by
+these upgrade commands. Neither a notice nor a policy read runs an upgrade; the
+operator must invoke an upgrade command. Both binaries are staged before replacement. The
 current executable's directory must be writable. To use a mirror or alternate
 endpoint, set `AWS_S3_RELEASES_URL_BASE`; otherwise `https://kei-cli-releases.s3.us-east-1.amazonaws.com`
-is used. GPG signature verification is not performed by this command; checksum
-verification follows the official installer's required SHA-256 check.
+is used. `gpg` is required for every `kei upgrade` form. The standalone `install.sh`
+bootstrap installer retains its existing SHA-256-checksum behavior.
 
 After the binaries are replaced, `kei upgrade` restarts the installed runtime
 service and kei-proxy serve agent, and reports any `kei-proxy serve` process
@@ -94,7 +102,25 @@ the latest release (and the kei-proxy that release bundles), and the
 stale-process checks end with `run kei upgrade (it restarts installed services)
 or restart the process`.
 
-#### Update check
+#### Runtime update inspection and notice
+
+`kei runtime update inspect` reads the authenticated runtime's desired release,
+update mode, and minimum version. It displays those separately from the latest
+stable release. In `notify` mode, an interactive command may print a notice at
+most once per day for a desired target; the notice includes the exact
+`kei upgrade apply --version VERSION` command. No command automatically applies
+a desired release.
+
+Post-apply status uses the `version_reporter_id` returned by the authenticated
+runtime update-instructions API for that installation; operators do not need
+to copy it into local CLI configuration. Catalog returns only the server-
+designated identity for the authenticated installation. If no identity is
+designated or the server is too old to return it, the CLI skips the report.
+Reports use the authenticated runtime heartbeat and contain only bounded update
+state/error fields. Older servers may ignore these optional heartbeat fields
+without affecting the upgrade result.
+
+#### Latest-release update check
 
 Commands check the same release index as `kei upgrade` at most once a day
 (cached in `~/.config/kei-update-check.json`, short timeout, silent offline).
