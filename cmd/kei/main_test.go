@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -209,6 +210,30 @@ func TestProxyBundleFetchScriptContract(t *testing.T) {
 	}
 	if strings.Contains(text, "KEI_PROXY_ARTIFACT_TEMPLATE") {
 		t.Errorf("proxy fetch script must not accept a mutable artifact template")
+	}
+}
+
+// TestKeiProxyPinMeetsMinimum guards the bundled kei-proxy floor: kei upgrade
+// installs the pinned proxy, and policies need operation-id grants (0.11+)
+// and platform connector config (0.12.2).
+func TestKeiProxyPinMeetsMinimum(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join(findRepoRoot(t), "KEI_PROXY_VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := strings.TrimSpace(string(src))
+	var got [3]int
+	if n, err := fmt.Sscanf(pin, "v%d.%d.%d", &got[0], &got[1], &got[2]); n != 3 || err != nil {
+		t.Fatalf("KEI_PROXY_VERSION %q is not vX.Y.Z: %v", pin, err)
+	}
+	minimum := [3]int{0, 12, 2}
+	for i := range got {
+		if got[i] != minimum[i] {
+			if got[i] < minimum[i] {
+				t.Fatalf("KEI_PROXY_VERSION %s is below the bundled minimum v0.12.2", pin)
+			}
+			return
+		}
 	}
 }
 
