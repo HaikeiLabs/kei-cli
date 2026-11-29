@@ -66,6 +66,10 @@ var releaseVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9
 // runUpgradeCommand installs the published platform binary directly from S3.
 // The archive checksum is verified before extraction or replacement.
 func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Client, executable func() (string, error), getenv func(string) string) int {
+	return runUpgradeCommandMode(args, stdout, stderr, client, executable, getenv, true, false)
+}
+
+func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http.Client, executable func() (string, error), getenv func(string) string, requireSignedManifest, requireExplicitVersion bool) int {
 	lc := newCommandFlags("", "upgrade", "Upgrade the CLI to a newer release", stdout, stderr)
 	requested := lc.fs.String("version", "latest", "release version to install (default: latest)")
 	force := lc.fs.Bool("force", false, "reinstall even when the running version already matches the target")
@@ -79,6 +83,10 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	}
 	version := strings.TrimSpace(*requested)
 	explicit := version != "latest"
+	if requireExplicitVersion && !explicit {
+		fmt.Fprintln(stderr, "upgrade apply requires an explicit --version VERSION")
+		return 2
+	}
 	if explicit {
 		if !releaseVersionPattern.MatchString(version) || strings.ContainsAny(version, "/\\") {
 			fmt.Fprintln(stderr, "upgrade failed: invalid version; expected VERSION or vVERSION")
@@ -86,8 +94,21 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 		}
 		version = strings.TrimPrefix(version, "v")
 	}
+	report := runtimeUpdateReport{}
+	if requireSignedManifest {
+		report.UpdateTargetState = "failed"
+		report.UpdateErrorCode = "unknown"
+		defer func() { sendRuntimeUpdateReport(report) }()
+	}
+	setReportFailure := func(code string) {
+		if requireSignedManifest {
+			report.UpdateTargetState = "failed"
+			report.UpdateErrorCode = code
+		}
+	}
 	osName, arch, err := releasePlatform(runtime.GOOS, runtime.GOARCH)
 	if err != nil {
+		setReportFailure("unsupported_platform")
 		fmt.Fprintf(stderr, "upgrade failed: %v\n", err)
 		return 1
 	}
@@ -98,6 +119,7 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 
 	current, err := executable()
 	if err != nil {
+		setReportFailure("install_failed")
 		fmt.Fprintf(stderr, "upgrade failed: locate current executable: %v\n", err)
 		return 1
 	}
@@ -105,9 +127,42 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	if !explicit {
 		version, err = resolveReleaseVersion(client, base, "kei-cli")
 		if err != nil {
+			setReportFailure("download_failed")
 			fmt.Fprintf(stderr, "upgrade failed: resolve latest kei release: %v\n", err)
 			return 1
 		}
+	}
+
+	var signedArtifact *runtimeReleaseArtifact
+	signedProxyVersion := ""
+	if requireSignedManifest {
+		manifestURL := fmt.Sprintf("%s/kei-cli/runtime-manifests/%s/manifest.json", base, version)
+		manifestData, fetchErr := fetchRelease(client, manifestURL, 1<<20)
+		if fetchErr != nil {
+			setReportFailure("verification_failed")
+			fmt.Fprintf(stderr, "upgrade apply failed: fetch signed release manifest: %v\n", fetchErr)
+			return 1
+		}
+		signature, fetchErr := fetchRelease(client, manifestURL+".asc", 1<<20)
+		if fetchErr != nil {
+			setReportFailure("verification_failed")
+			fmt.Fprintf(stderr, "upgrade apply failed: fetch signed release manifest signature: %v\n", fetchErr)
+			return 1
+		}
+		manifest, verifyErr := verifyRuntimeReleaseManifest(manifestData, signature, version)
+		if verifyErr != nil {
+			setReportFailure("verification_failed")
+			fmt.Fprintf(stderr, "upgrade apply failed: %v\n", verifyErr)
+			return 1
+		}
+		artifact, artifactErr := runtimeArtifactFor(manifest, runtime.GOOS, runtime.GOARCH, version)
+		if artifactErr != nil {
+			setReportFailure("unsupported_platform")
+			fmt.Fprintf(stderr, "upgrade apply failed: %v\n", artifactErr)
+			return 1
+		}
+		signedArtifact = &artifact
+		signedProxyVersion = manifest.Components.KeiProxy
 	}
 
 	// Read the versions of the binaries we are about to replace, before we
@@ -121,13 +176,29 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	if !proxyKnown {
 		runningProxy = "(none)"
 	}
+	if requireSignedManifest {
+		report.RuntimeVersion = runningKei
+		if keiKnown {
+			v := runningKei
+			report.KeiVersion = &v
+		}
+		if proxyKnown {
+			v := runningProxy
+			report.KeiProxyVersion = &v
+		}
+	}
 
 	// Never "upgrade" to the version that is already running, and never let a
 	// stale latest.txt silently downgrade the running binary.
 	if keiKnown {
 		switch compareVersions(version, runningKei) {
 		case 0:
-			if !*force {
+			proxyMatchesSignedRelease := signedProxyVersion == "" || (proxyKnown && runningProxy == signedProxyVersion)
+			if !*force && proxyMatchesSignedRelease {
+				if requireSignedManifest {
+					report.UpdateTargetState = "applied"
+					report.UpdateErrorCode = ""
+				}
 				fmt.Fprintf(stdout, "kei %s is already the latest release\n", version)
 				printPiUpdateHint(stdout)
 				return 0
@@ -143,11 +214,24 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	cliArchiveName := fmt.Sprintf("kei-cli_%s_%s_%s.tar.gz", version, osName, arch)
 	cliArchive, err := fetchVerifiedArchive(client, base, "kei-cli", version, cliArchiveName)
 	if err != nil {
+		failureCode := "download_failed"
+		if strings.Contains(strings.ToLower(err.Error()), "checksum") || strings.Contains(strings.ToLower(err.Error()), "sha-256") {
+			failureCode = "verification_failed"
+		}
+		setReportFailure(failureCode)
 		fmt.Fprintf(stderr, "upgrade failed: kei release: %v\n", err)
 		return 1
 	}
+	if signedArtifact != nil {
+		if err := verifyArtifactDigest(cliArchive, signedArtifact.SHA256); err != nil {
+			setReportFailure("verification_failed")
+			fmt.Fprintf(stderr, "upgrade apply failed: %v\n", err)
+			return 1
+		}
+	}
 	cliStage, err := extractNamedReleaseBinary(cliArchive, "kei", filepath.Dir(current))
 	if err != nil {
+		setReportFailure("install_failed")
 		fmt.Fprintf(stderr, "upgrade failed: extract kei binary: %v\n", err)
 		return 1
 	}
@@ -159,6 +243,7 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	proxyStage, err := extractNamedReleaseBinary(cliArchive, "kei-proxy", filepath.Dir(proxyPath))
 	bundledProxy := err == nil
 	if err != nil && !errors.Is(err, errBinaryNotInArchive) {
+		setReportFailure("install_failed")
 		fmt.Fprintf(stderr, "upgrade failed: extract kei-proxy binary: %v\n", err)
 		return 1
 	}
@@ -170,24 +255,53 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 		if !ok {
 			proxyVersion = "(unknown)"
 		}
+		if signedProxyVersion != "" && proxyVersion != signedProxyVersion {
+			setReportFailure("verification_failed")
+			fmt.Fprintf(stderr, "upgrade apply failed: bundled kei-proxy version %s does not match signed manifest version %s\n", proxyVersion, signedProxyVersion)
+			return 1
+		}
 		newProxyVersion = proxyVersion
 		proxyTransition = runningProxy + " -> " + proxyVersion
+	} else if signedProxyVersion != "" {
+		setReportFailure("verification_failed")
+		fmt.Fprintf(stderr, "upgrade apply failed: archive is missing kei-proxy %s from the signed manifest\n", signedProxyVersion)
+		return 1
 	}
 	if err := os.Rename(cliStage, current); err != nil {
+		setReportFailure("install_failed")
+		if os.IsPermission(err) {
+			setReportFailure("permission_denied")
+		}
 		fmt.Fprintf(stderr, "upgrade failed: replace %s: %v\n", current, err)
 		return 1
 	}
 	if bundledProxy {
 		if err := os.Rename(proxyStage, proxyPath); err != nil {
+			setReportFailure("install_failed")
+			if os.IsPermission(err) {
+				setReportFailure("permission_denied")
+			}
 			fmt.Fprintf(stderr, "upgrade failed: replace %s: %v\n", proxyPath, err)
 			return 1
 		}
+	}
+	if requireSignedManifest {
+		report.RuntimeVersion = version
+		keiVersion := version
+		report.KeiVersion = &keiVersion
+		if newProxyVersion != "" && newProxyVersion != "(none)" {
+			proxyVersion := strings.TrimPrefix(newProxyVersion, "v")
+			report.KeiProxyVersion = &proxyVersion
+		}
+		report.UpdateTargetState = "applied"
+		report.UpdateErrorCode = ""
 	}
 	fmt.Fprintf(stdout, "kei %s -> %s, kei-proxy %s\n", runningKei, version, proxyTransition)
 	// The service (if installed) still runs the pre-upgrade binaries until it
 	// is restarted; do that now. A no-op upgrade returned earlier, so this only
 	// runs after the binaries were actually replaced.
 	if restarted, err := restartRuntimeService(); err != nil {
+		setReportFailure("restart_failed")
 		fmt.Fprintf(stderr, "warning: could not restart the Kei runtime service: %v\n", err)
 	} else if restarted {
 		fmt.Fprintf(stdout, "Restarted the Kei runtime service; it now runs kei %s / kei-proxy %s.\n", version, newProxyVersion)
@@ -198,6 +312,7 @@ func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	// succeeded.
 	serveAgentRestarted := false
 	if restarted, err := restartServeAgent(); err != nil {
+		setReportFailure("restart_failed")
 		fmt.Fprintf(stderr, "warning: could not restart the kei-proxy serve agent: %v\n", err)
 	} else if restarted {
 		serveAgentRestarted = true

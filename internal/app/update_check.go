@@ -135,20 +135,24 @@ func cliVersion(version string) string {
 // upgrade notice on stderr. It waits for the check only until the timeout
 // that began when the check started, and prints nothing when suppressed,
 // offline or up to date.
+func skipUpdateNotice(command string, args []string) bool {
+	return updateNoticeSkips[command] || (command == "runtime" && len(args) > 0 && args[0] == "update")
+}
+
 func startUpdateNotice(command string, args []string, stdout, stderr io.Writer, version string) func() {
-	noop := func() {}
-	if updateNoticeSkips[command] || updatecheck.Suppressed(updatecheck.Options{
+	desiredFinish := startDesiredReleaseNotice(command, args, stdout, stderr, version)
+	if skipUpdateNotice(command, args) || updatecheck.Suppressed(updatecheck.Options{
 		Getenv:         updateCheckGetenv,
 		ConfigDisabled: updateCheckConfigDisabled(),
 		StdoutTTY:      updateCheckStdoutTTY(stdout),
 		Args:           args,
 	}) {
-		return noop
+		return desiredFinish
 	}
 	var debug strings.Builder
 	checker, ok := newUpdateChecker(&debug)
 	if !ok {
-		return noop
+		return desiredFinish
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
 	result := make(chan string, 1)
@@ -168,6 +172,7 @@ func startUpdateNotice(command string, args []string, stdout, stderr io.Writer, 
 			_, _ = io.WriteString(stderr, out)
 		case <-ctx.Done():
 		}
+		desiredFinish()
 	}
 }
 

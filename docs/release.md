@@ -97,9 +97,20 @@ signature at `manifest.json.asc`. The manifest maps the approved `v<version>`
 release identifier to the kei-cli and bundled kei-proxy versions and the four
 platform archive paths and SHA-256 checksums. Artifact paths are relative to
 the release storage origin; clients choose the origin themselves. The release
-workflow signs this metadata with the existing release key. This is release
-metadata only: it does not enable automatic updates or MDM and does not change
-`kei upgrade apply` behavior.
+workflow signs this metadata with the existing release key. Both
+Every `kei upgrade` form verifies this versioned signed manifest: the
+no-argument form resolves `latest.txt` first, while `--version VERSION` and
+`apply --version VERSION` select a version explicitly. Verification checks the
+detached signature against pinned public-key fingerprint
+`BA6DF1D58BA30A692EABFA6F12604CCEDB8C42AF` and checks the selected archive
+against the signed SHA-256 and release checksums. The committed public key is
+pinned by this fingerprint; the user believes it is the release signer. The
+fingerprint pin is the trust decision, not a claim that GitHub profile
+metadata validated the signer. Verification uses `gpg` in an isolated
+temporary home and fails closed if `gpg`, the manifest/signature, signer
+verification, or checksum is missing or invalid. There is no checksum-only
+fallback for historical releases that lack signed manifests. This does not
+enable automatic updates or MDM.
 
 For a local, no-publish generation check, create a GoReleaser `dist/` with all
 four archives and the corresponding checksums file, then run

@@ -101,6 +101,9 @@ func loadRuntimeConfig(path string) (runtimeConfig, error) {
 			config.ModelEndpoint = value
 		case "model":
 			config.Model = value
+		case "version_reporter_id":
+			// Legacy setting: the authenticated runtime API now supplies the
+			// server-designated reporter identity. Ignore old local copies.
 		case "update_check":
 			enabled, err := strconv.ParseBool(value)
 			if err != nil {
