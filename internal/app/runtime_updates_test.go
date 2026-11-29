@@ -52,31 +52,32 @@ func TestReadRuntimeUpdateInstructionsAuthenticated(t *testing.T) {
 	}
 }
 
-func TestRuntimeUpdateInspectionKeepsReleaseFieldsDistinct(t *testing.T) {
+func TestRuntimeUpdateInspectionUsesProxyRuntimeVersions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"desired_runtime_release":"v1.2.3","runtime_update_mode":"report","min_runtime_version":"v1.0.0"}`))
 	}))
 	defer server.Close()
 	writeRuntimeUpdateConfig(t, server.URL)
-	oldResolve := updateCheckResolve
-	updateCheckResolve = func(context.Context) (updatecheck.Versions, error) { return updatecheck.Versions{Kei: "1.4.0"}, nil }
-	t.Cleanup(func() { updateCheckResolve = oldResolve })
+	oldResolve, oldLocal := resolveLatestRuntimeRelease, localProxyRuntimeVersion
+	resolveLatestRuntimeRelease = func(*http.Client) (string, string, error) { return "1.4.0", "1.3.0", nil }
+	localProxyRuntimeVersion = func() string { return "1.2.0" }
+	t.Cleanup(func() { resolveLatestRuntimeRelease, localProxyRuntimeVersion = oldResolve, oldLocal })
 	var stdout, stderr bytes.Buffer
 	code := runRuntimeUpdateCommand([]string{"inspect"}, &stdout, &stderr, server.Client())
 	if code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
 	}
-	for _, expected := range []string{"Desired runtime release: v1.2.3", "Latest stable release: 1.4.0", "Minimum runtime version: v1.0.0", "Update mode: report"} {
+	for _, expected := range []string{"Minimum desired kei-proxy version: v1.2.3", "Current kei-proxy version: 1.2.0", "Latest bundled kei-proxy version: 1.3.0", "Minimum runtime version: v1.0.0", "Update mode: report"} {
 		if !strings.Contains(stdout.String(), expected) {
 			t.Errorf("output missing %q:\n%s", expected, stdout.String())
 		}
 	}
-	if strings.Contains(stdout.String(), "apply") {
-		t.Fatalf("inspection output implies an automatic apply: %s", stdout.String())
+	if strings.Contains(stdout.String(), "apply") || strings.Contains(stdout.String(), "1.4.0") {
+		t.Fatalf("inspection output exposes bundle/CLI release or implies an automatic apply: %s", stdout.String())
 	}
 }
 
-func TestDesiredReleaseNoticeIsRateLimitedAndExplicit(t *testing.T) {
+func TestDesiredProxyVersionNoticeIsRateLimitedAndExplicit(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"desired_runtime_release":"v0.2.0","runtime_update_mode":"notify"}`))
 	}))
@@ -84,16 +85,20 @@ func TestDesiredReleaseNoticeIsRateLimitedAndExplicit(t *testing.T) {
 	writeRuntimeUpdateConfig(t, server.URL)
 	stubUpdateCheck(t, updatecheck.Versions{}, nil, "", nil)
 	updateCheckStdoutTTY = func(any) bool { return true }
+	oldResolve, oldLocal := resolveLatestRuntimeRelease, localProxyRuntimeVersion
+	resolveLatestRuntimeRelease = func(*http.Client) (string, string, error) { return "0.3.0", "0.2.5", nil }
+	localProxyRuntimeVersion = func() string { return "0.1.0" }
+	t.Cleanup(func() { resolveLatestRuntimeRelease, localProxyRuntimeVersion = oldResolve, oldLocal })
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
-	finish := startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "0.1.0")
+	finish := startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "9.9.9")
 	finish()
-	want := "Desired runtime release 0.2.0 — apply explicitly with: kei upgrade apply --version 0.2.0"
+	want := "Desired kei-proxy version 0.2.0 — apply explicitly with: kei upgrade apply --version 0.3.0"
 	if !strings.Contains(stderr.String(), want) {
 		t.Fatalf("notice = %q, want target and explicit apply command", stderr.String())
 	}
 	stderr.Reset()
-	startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "0.1.0")()
+	startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "9.9.9")()
 	if stderr.Len() != 0 {
 		t.Fatalf("second same-target notice was not throttled: %q", stderr.String())
 	}

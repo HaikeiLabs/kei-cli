@@ -166,7 +166,7 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 	}
 
 	// Read the versions of the binaries we are about to replace, before we
-	// touch them, so the result can report the transition.
+	// touch them, so the operator can see the transition.
 	proxyPath := filepath.Join(filepath.Dir(current), "kei-proxy")
 	runningKei, keiKnown := binaryVersion(current, "kei")
 	runningProxy, proxyKnown := binaryVersion(proxyPath, "kei-proxy")
@@ -176,18 +176,6 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 	if !proxyKnown {
 		runningProxy = "(none)"
 	}
-	if requireSignedManifest {
-		report.RuntimeVersion = runningKei
-		if keiKnown {
-			v := runningKei
-			report.KeiVersion = &v
-		}
-		if proxyKnown {
-			v := runningProxy
-			report.KeiProxyVersion = &v
-		}
-	}
-
 	// Never "upgrade" to the version that is already running, and never let a
 	// stale latest.txt silently downgrade the running binary.
 	if keiKnown {
@@ -286,13 +274,6 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 		}
 	}
 	if requireSignedManifest {
-		report.RuntimeVersion = version
-		keiVersion := version
-		report.KeiVersion = &keiVersion
-		if newProxyVersion != "" && newProxyVersion != "(none)" {
-			proxyVersion := strings.TrimPrefix(newProxyVersion, "v")
-			report.KeiProxyVersion = &proxyVersion
-		}
 		report.UpdateTargetState = "applied"
 		report.UpdateErrorCode = ""
 	}
