@@ -31,6 +31,50 @@ type desiredNoticeState struct {
 	NotifiedAt time.Time `json:"notified_at"`
 }
 
+var resolveLatestRuntimeRelease = latestRuntimeReleaseInfo
+var localProxyRuntimeVersion = installedProxyRuntimeVersion
+
+// latestRuntimeReleaseInfo resolves the newest published CLI bundle, then
+// verifies its signed manifest to learn the kei-proxy version it contains.
+// The bundle ID is an installer detail; compliance always uses the proxy
+// component version from the signed manifest.
+func latestRuntimeReleaseInfo(client *http.Client) (bundleID, proxyVersion string, err error) {
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	base := releaseBaseURL(os.Getenv)
+	bundleID, err = resolveReleaseVersion(client, base, "kei-cli")
+	if err != nil {
+		return "", "", err
+	}
+	manifestURL := fmt.Sprintf("%s/kei-cli/runtime-manifests/%s/manifest.json", base, bundleID)
+	manifestData, err := fetchRelease(client, manifestURL, 1<<20)
+	if err != nil {
+		return "", "", fmt.Errorf("fetch signed runtime release manifest: %w", err)
+	}
+	signature, err := fetchRelease(client, manifestURL+".asc", 1<<20)
+	if err != nil {
+		return "", "", fmt.Errorf("fetch signed runtime release manifest signature: %w", err)
+	}
+	manifest, err := verifyRuntimeReleaseManifest(manifestData, signature, bundleID)
+	if err != nil {
+		return "", "", err
+	}
+	return bundleID, strings.TrimPrefix(manifest.Components.KeiProxy, "v"), nil
+}
+
+func installedProxyRuntimeVersion() string {
+	current, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	version, ok := binaryVersion(filepath.Join(filepath.Dir(current), "kei-proxy"), "kei-proxy")
+	if !ok {
+		return ""
+	}
+	return version
+}
+
 func readRuntimeUpdateInstructions(ctx context.Context, client *http.Client, config runtimeConfig) (runtimeUpdateInstructions, error) {
 	if err := config.validate(); err != nil {
 		return runtimeUpdateInstructions{}, err
@@ -65,7 +109,7 @@ func runRuntimeUpdateCommand(args []string, stdout, stderr io.Writer, client *ht
 		fmt.Fprintf(stderr, "runtime update: %v\n", err)
 		return 1
 	}
-	lc := newCommandFlags("runtime", "update", "Inspect the desired runtime release", stdout, stderr)
+	lc := newCommandFlags("runtime", "update", "Inspect desired kei-proxy runtime version policy", stdout, stderr)
 	configPath := lc.fs.String("config", defaultPath, "configuration file path")
 	asJSON := lc.fs.Bool("json", false, "print update information as JSON")
 	rc, ok := parseLeaf(lc, args)
@@ -86,7 +130,8 @@ func runRuntimeUpdateCommand(args []string, stdout, stderr io.Writer, client *ht
 		fmt.Fprintf(stderr, "runtime update: %v\n", err)
 		return 1
 	}
-	latest, _ := updateCheckResolve(context.Background())
+	_, latestRuntime, _ := resolveLatestRuntimeRelease(client)
+	currentRuntime := localProxyRuntimeVersion()
 	desired := "(not set)"
 	if instructions.DesiredRelease != nil && strings.TrimSpace(*instructions.DesiredRelease) != "" {
 		desired = strings.TrimSpace(*instructions.DesiredRelease)
@@ -96,26 +141,24 @@ func runRuntimeUpdateCommand(args []string, stdout, stderr io.Writer, client *ht
 		minimum = strings.TrimSpace(*instructions.MinimumVersion)
 	}
 	result := struct {
-		Desired string `json:"desired_runtime_release"`
-		Latest  string `json:"latest_release"`
+		Desired string `json:"desired_runtime_version"`
+		Current string `json:"current_runtime_version"`
+		Latest  string `json:"latest_runtime_version"`
 		Minimum string `json:"min_runtime_version"`
 		Mode    string `json:"runtime_update_mode"`
-	}{Desired: desired, Latest: latest.Kei, Minimum: minimum, Mode: instructions.UpdateMode}
+	}{Desired: desired, Current: valueOrUnknown(currentRuntime), Latest: valueOrUnknown(latestRuntime), Minimum: minimum, Mode: instructions.UpdateMode}
 	if *asJSON {
 		_ = json.NewEncoder(stdout).Encode(result)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Desired runtime release: %s\nLatest stable release: %s\nMinimum runtime version: %s\nUpdate mode: %s\n", desired, valueOrUnknown(result.Latest), minimum, result.Mode)
+	fmt.Fprintf(stdout, "Minimum desired kei-proxy version: %s\nCurrent kei-proxy version: %s\nLatest bundled kei-proxy version: %s\nMinimum runtime version: %s\nUpdate mode: %s\n", desired, result.Current, result.Latest, minimum, result.Mode)
 	return 0
 }
 
 type runtimeUpdateReport struct {
-	RuntimeVersion    string  `json:"runtime_version,omitempty"`
-	KeiVersion        *string `json:"kei_version,omitempty"`
-	KeiProxyVersion   *string `json:"kei_proxy_version,omitempty"`
-	VersionReporterID string  `json:"version_reporter_id"`
-	UpdateTargetState string  `json:"update_target_state"`
-	UpdateErrorCode   string  `json:"update_error_code,omitempty"`
+	VersionReporterID string `json:"version_reporter_id"`
+	UpdateTargetState string `json:"update_target_state"`
+	UpdateErrorCode   string `json:"update_error_code,omitempty"`
 }
 
 // sendRuntimeUpdateReport fetches the reporter identity assigned by the
@@ -224,7 +267,7 @@ func recordDesiredNotice(path, target string, now time.Time) error {
 // startDesiredReleaseNotice performs a best-effort authenticated policy read.
 // It only advises; it never starts an upgrade. The notice is rate limited per
 // target and contains the explicit command an operator can choose to run.
-func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.Writer, version string) func() {
+func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.Writer, _ string) func() {
 	noop := func() {}
 	if skipUpdateNotice(command, args) || updatecheck.Suppressed(updatecheck.Options{
 		Getenv: updateCheckGetenv, ConfigDisabled: updateCheckConfigDisabled(),
@@ -249,7 +292,13 @@ func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.
 			return
 		}
 		target := strings.TrimPrefix(strings.TrimSpace(*instructions.DesiredRelease), "v")
-		if !releaseVersionPattern.MatchString(target) || compareVersions(cliVersion(version), target) >= 0 {
+		current := localProxyRuntimeVersion()
+		if !releaseVersionPattern.MatchString(target) || !releaseVersionPattern.MatchString(current) || compareVersions(current, target) >= 0 {
+			result <- ""
+			return
+		}
+		bundleID, latestProxy, err := resolveLatestRuntimeRelease(&http.Client{Timeout: updateCheckTimeout})
+		if err != nil || !releaseVersionPattern.MatchString(latestProxy) || bundleID == "" {
 			result <- ""
 			return
 		}
@@ -262,7 +311,11 @@ func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.
 			result <- ""
 			return
 		}
-		result <- fmt.Sprintf("Desired runtime release %s — apply explicitly with: kei upgrade apply --version %s", target, target)
+		if compareVersions(latestProxy, target) < 0 {
+			result <- fmt.Sprintf("Desired kei-proxy version %s is newer than the latest signed bundle (%s); no compatible runtime update is available yet.", target, latestProxy)
+			return
+		}
+		result <- fmt.Sprintf("Desired kei-proxy version %s — apply explicitly with: kei upgrade apply --version %s", target, bundleID)
 	}()
 	return func() {
 		defer cancel()

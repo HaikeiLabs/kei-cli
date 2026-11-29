@@ -177,8 +177,8 @@ func TestLatestUpgradeVerifiesSyntheticSignedManifestAndArtifact(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
 			}
-			if body["version_reporter_id"] != "primary-runtime" || body["update_target_state"] != "applied" || body["kei_version"] != "0.2.0" {
-				t.Errorf("success report body = %#v", body)
+			if body["version_reporter_id"] != "primary-runtime" || body["update_target_state"] != "applied" || body["runtime_version"] != nil || body["kei_version"] != nil || body["kei_proxy_version"] != nil {
+				t.Errorf("success report must contain update state only, got %#v", body)
 			}
 			w.WriteHeader(http.StatusNoContent)
 		default:
