@@ -309,7 +309,7 @@ func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.
 			result <- fmt.Sprintf("Desired kei-proxy version %s is newer than the latest signed bundle (%s); no compatible runtime update is available yet.", target, latestProxy)
 			return
 		}
-		result <- fmt.Sprintf("Desired kei-proxy version %s — apply explicitly with: kei upgrade apply --version %s", target, bundleID)
+		result <- fmt.Sprintf("Desired kei-proxy version %s — upgrade explicitly with: kei upgrade --version %s", target, bundleID)
 	}()
 	return func() {
 		defer cancel()

@@ -125,7 +125,7 @@ func runTestUpgrade(t *testing.T, args []string, current string, client *http.Cl
 	var stdout, stderr bytes.Buffer
 	// Existing upgrade behavior is exercised here as the compatibility path;
 	// versioned signed installation is covered by release_manifest_test.go.
-	code := runUpgradeCommandMode(args, &stdout, &stderr, client, func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(args, &stdout, &stderr, client, func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -208,7 +208,7 @@ func TestUpgradeReportsUnmanagedServeProcesses(t *testing.T) {
 		serveProcesses = func() []string { return servePIDs }
 		defer func() { serveProcesses = oldServeProcesses }()
 		var stdout, stderr bytes.Buffer
-		code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+		code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 		if code != 0 {
 			t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr.String())
 		}
@@ -287,7 +287,7 @@ func TestUpgradeRestartsServiceWhenInstalled(t *testing.T) {
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr.String())
 	}
@@ -324,7 +324,7 @@ func TestUpgradeDoesNotRestartServiceWhenNotInstalled(t *testing.T) {
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr.String())
 	}
@@ -364,7 +364,7 @@ func TestUpgradeRestartsServeAgentWhenInstalled(t *testing.T) {
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr.String())
 	}
@@ -403,7 +403,7 @@ func TestUpgradeDoesNotRestartServeAgentWhenNotInstalled(t *testing.T) {
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr.String())
 	}
@@ -439,7 +439,7 @@ func TestUpgradeServeAgentRestartFailureWarns(t *testing.T) {
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, want 0 despite the restart failure", code)
 	}
@@ -481,7 +481,7 @@ func TestUpgradePrintsPiUpdateHint(t *testing.T) {
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false, false)
+	code := runUpgradeCommandMode(nil, &stdout, &stderr, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)), func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, false)
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr.String())
 	}

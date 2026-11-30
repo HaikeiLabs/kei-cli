@@ -93,9 +93,9 @@ func TestDesiredProxyVersionNoticeIsRateLimitedAndExplicit(t *testing.T) {
 	var stderr bytes.Buffer
 	finish := startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "9.9.9")
 	finish()
-	want := "Desired kei-proxy version 0.2.0 — apply explicitly with: kei upgrade apply --version 0.3.0"
+	want := "Desired kei-proxy version 0.2.0 — upgrade explicitly with: kei upgrade --version 0.3.0"
 	if !strings.Contains(stderr.String(), want) {
-		t.Fatalf("notice = %q, want target and explicit apply command", stderr.String())
+		t.Fatalf("notice = %q, want target and explicit upgrade command", stderr.String())
 	}
 	stderr.Reset()
 	startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "9.9.9")()
