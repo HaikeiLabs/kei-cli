@@ -489,7 +489,7 @@ func TestValidateSecretName(t *testing.T) {
 		{"openai", ""},
 		{"openai-prod", testSecretVersion}, // Azure
 		{"acme/openai+v2=x.y@z", ""},       // AWS
-		{"openai_prod", "12"},              // GCP
+		{"openai-prod", "12"},              // GCP
 		{strings.Repeat("a", 512), ""},     // AWS maximum
 	} {
 		if err := validateSecretName(tc.name, tc.version); err != nil {
@@ -506,6 +506,22 @@ func TestValidateSecretName(t *testing.T) {
 	} {
 		if err := validateSecretName(tc.name, tc.version); err == nil {
 			t.Errorf("validateSecretName(%q, %q) = nil, want error", tc.name, tc.version)
+		}
+	}
+}
+
+// TestSecretNameGCPRule pins the GCP branch to kei-proxy's rule, which the
+// catalog enforces: a lowercase letter, then lowercase letters, digits and
+// hyphens, 255 characters at most.
+func TestSecretNameGCPRule(t *testing.T) {
+	for _, name := range []string{"o", "openai-prod-2", "a" + strings.Repeat("b", 254)} {
+		if !secretNameGCP.MatchString(name) {
+			t.Errorf("GCP rule rejected %q", name)
+		}
+	}
+	for _, name := range []string{"", "2openai", "OpenAI", "openai_prod", "-x", "a" + strings.Repeat("b", 255)} {
+		if secretNameGCP.MatchString(name) {
+			t.Errorf("GCP rule accepted %q", name)
 		}
 	}
 }

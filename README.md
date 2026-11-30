@@ -750,8 +750,8 @@ The CLI reads no key (a key piped on stdin with `--secret-name` is an error;
 stdin is never read from a terminal or device, and an open pipe with no data
 is not waited on), seals nothing, and still resolves the scope's credential
 store, which must be active. It checks only the name's shape (Azure: 1-127 of
-`0-9A-Za-z-`; AWS: 1-512 of `A-Za-z0-9/_+=.@-`; GCP: 1-255 of `A-Za-z0-9_-`);
-the API checks it against the store's backend. A reference profile is active
+`0-9A-Za-z-`; AWS: 1-512 of `A-Za-z0-9/_+=.@-`; GCP: 1-255 of `a-z0-9-`,
+starting with a letter); the API checks it against the store's backend. A reference profile is active
 immediately, and the runtimes that use it need read access to that secret.
 `--secret-name` cannot be combined with `--rotate-key` or `--auth-type none`.
 It needs a Kei API with HAI-1190.
