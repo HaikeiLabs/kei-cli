@@ -1,6 +1,5 @@
-// Package updatecheck tells kei users when a newer kei, or a newer bundled
-// kei-proxy, is published, and which of the org's runtime installations run a
-// kei-proxy below the org minimum.
+// Package updatecheck tells kei users when a newer kei or bundled kei-proxy
+// is published and formats version summaries for the CLI.
 //
 // It never blocks and never fails a command: the release lookup is cached in
 // a small state file for a day, runs under a short timeout, and any error is
