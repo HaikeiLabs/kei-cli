@@ -2,11 +2,9 @@ package app
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,8 +21,6 @@ const (
 	// updateCheckTimeout bounds the release lookup, and how long a command
 	// waits for it after the command itself finished.
 	updateCheckTimeout = 1500 * time.Millisecond
-	// loginSummaryTimeout bounds the post-login installation lookups.
-	loginSummaryTimeout = 5 * time.Second
 )
 
 // The update check's seams, replaced in tests.
@@ -176,21 +172,9 @@ func startUpdateNotice(command string, args []string, stdout, stderr io.Writer, 
 	}
 }
 
-// writeLoginUpdateSummary prints, after a successful kei login, how fresh
-// this kei is and which of the org's runtime installations run a kei-proxy
-// below the org minimum. It never fails the login: every lookup is best
-// effort and failures go to the debug log only.
-//
-// The catalog gates bundle features by runtime version
-// (bundleFeatureMinRuntime) but does not expose that map, so the summary
-// reports below_minimum_version only.
-func writeLoginUpdateSummary(ctx context.Context, stdout io.Writer, client *http.Client, baseURL string, store credentialStore, version string) {
-	debug := updateCheckDebug(os.Stderr)
-	debugf := func(format string, args ...any) {
-		if debug != nil {
-			debug(format, args...)
-		}
-	}
+// writeLoginUpdateSummary prints optional CLI and proxy release information
+// after a successful login. It never fails login when the release lookup fails.
+func writeLoginUpdateSummary(ctx context.Context, stdout io.Writer, version string) {
 	var summary updatecheck.LoginSummary
 	if !updatecheck.Disabled(updateCheckGetenv, updateCheckConfigDisabled()) {
 		if checker, ok := newUpdateChecker(os.Stderr); ok {
@@ -206,64 +190,5 @@ func writeLoginUpdateSummary(ctx context.Context, stdout io.Writer, client *http
 			}
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, loginSummaryTimeout)
-	defer cancel()
-	token, err := store.Load(baseURL)
-	if err != nil {
-		debugf("login summary: load CLI token: %v", err)
-	} else if orgID, err := organizationIDFromCLIToken(token); err != nil {
-		debugf("login summary: %v", err)
-	} else if items, _, err := listBotInstallations(ctx, client, baseURL, token, orgID, true); err != nil {
-		debugf("login summary: list runtime installations: %v", err)
-	} else {
-		summary.HaveInstallations = true
-		installations := make([]updatecheck.Installation, 0, len(items))
-		for _, item := range items {
-			inst := updatecheck.Installation{Name: item.DisplayName, BelowMinimum: item.BelowMinimumVersion}
-			if inst.Name == "" {
-				inst.Name = item.ID
-			}
-			if item.RuntimeVersion != nil {
-				inst.Version = *item.RuntimeVersion
-			}
-			installations = append(installations, inst)
-		}
-		summary.BelowMinimum = updatecheck.BelowMinimum(installations)
-		if len(summary.BelowMinimum) > 0 {
-			minimum, err := organizationMinRuntimeVersion(ctx, client, baseURL, token, orgID)
-			if err != nil {
-				debugf("login summary: read org minimum runtime version: %v", err)
-			}
-			summary.OrgMinimum = minimum
-		}
-	}
 	updatecheck.WriteLoginSummary(stdout, summary)
-}
-
-// organizationMinRuntimeVersion reads min_runtime_version from the
-// organization; "" when the org sets none.
-func organizationMinRuntimeVersion(ctx context.Context, client *http.Client, baseURL, token, orgID string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/v1/organizations/"+url.PathEscape(orgID), nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	status, body, err := doRequest(client, req, 64<<10)
-	if err != nil {
-		return "", err
-	}
-	if status != http.StatusOK {
-		return "", fmt.Errorf("get organization returned %d", status)
-	}
-	var org struct {
-		MinRuntimeVersion *string `json:"min_runtime_version"`
-	}
-	if err := json.Unmarshal(body, &org); err != nil {
-		return "", fmt.Errorf("decode organization: %w", err)
-	}
-	if org.MinRuntimeVersion == nil {
-		return "", nil
-	}
-	return strings.TrimPrefix(strings.TrimSpace(*org.MinRuntimeVersion), "v"), nil
 }

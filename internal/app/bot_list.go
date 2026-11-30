@@ -16,15 +16,14 @@ import (
 )
 
 type botInstallation struct {
-	ID                  string     `json:"id"`
-	WorkspaceIDs        []string   `json:"workspace_ids"`
-	Platform            string     `json:"platform"`
-	DisplayName         string     `json:"display_name"`
-	Status              string     `json:"status"`
-	RuntimeVersion      *string    `json:"runtime_version,omitempty"`
-	BelowMinimumVersion bool       `json:"below_minimum_version"`
-	LastHeartbeatAt     *time.Time `json:"last_heartbeat_at"`
-	CreatedAt           time.Time  `json:"created_at"`
+	ID              string     `json:"id"`
+	WorkspaceIDs    []string   `json:"workspace_ids"`
+	Platform        string     `json:"platform"`
+	DisplayName     string     `json:"display_name"`
+	Status          string     `json:"status"`
+	RuntimeVersion  *string    `json:"runtime_version,omitempty"`
+	LastHeartbeatAt *time.Time `json:"last_heartbeat_at"`
+	CreatedAt       time.Time  `json:"created_at"`
 }
 
 type botInstallationPage struct {
@@ -87,9 +86,6 @@ func runBotListCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 			version := "-"
 			if item.RuntimeVersion != nil {
 				version = *item.RuntimeVersion
-				if item.BelowMinimumVersion {
-					version += " (below minimum)"
-				}
 			}
 			workspaces := "-"
 			if len(item.WorkspaceIDs) > 0 {

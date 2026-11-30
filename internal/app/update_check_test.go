@@ -3,11 +3,8 @@ package app
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -229,89 +226,38 @@ func TestSaveRuntimeConfigKeepsUpdateCheckSetting(t *testing.T) {
 	}
 }
 
-func loginSummaryServer(t *testing.T, installationsStatus int, installations string, org string) *httptest.Server {
-	t.Helper()
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/v1/organizations/org-1/runtime-installations", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+testCLIToken {
-			t.Errorf("installations request without the CLI token")
-		}
-		w.WriteHeader(installationsStatus)
-		_, _ = w.Write([]byte(installations))
-	})
-	mux.HandleFunc("/api/v1/organizations/org-1", func(w http.ResponseWriter, r *http.Request) {
-		if org == "" {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		_, _ = w.Write([]byte(org))
-	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	return server
-}
-
-func TestLoginUpdateSummary(t *testing.T) {
+func TestLoginUpdateSummaryReportsOnlyReleaseVersions(t *testing.T) {
 	stubUpdateCheck(t, updatecheck.Versions{Kei: "0.4.0", Proxy: "0.12.0"}, nil, "0.9.1", nil)
-	installations, _ := json.Marshal(map[string]any{"runtime_installations": []map[string]any{
-		{"id": "i-1", "display_name": "laptop", "runtime_version": "0.12.0", "below_minimum_version": false},
-		{"id": "i-2", "display_name": "dvl-openwebui", "runtime_version": "0.10.1", "below_minimum_version": true},
-		{"id": "i-3", "display_name": "pending", "below_minimum_version": false},
-	}})
-	server := loginSummaryServer(t, http.StatusOK, string(installations), `{"id":"org-1","name":"Acme","min_runtime_version":"0.12.0"}`)
-	store := &memoryCredentialStore{server: server.URL, token: testCLIToken}
 	var stdout bytes.Buffer
-	writeLoginUpdateSummary(context.Background(), &stdout, server.Client(), server.URL, store, "v0.3.7")
+	writeLoginUpdateSummary(context.Background(), &stdout, "v0.3.7")
 	out := stdout.String()
 	for _, want := range []string{
 		"Versions: kei 0.3.7 installed, 0.4.0 latest; kei-proxy 0.9.1 installed, 0.12.0 latest\n",
 		"kei 0.4.0 is available (you have 0.3.7; kei-proxy 0.9.1 -> 0.12.0) — run kei upgrade\n",
-		"1 runtime installation is below the org minimum runtime version (0.12.0):\n",
-		"  dvl-openwebui: kei-proxy 0.10.1, needs 0.12.0 or later; missing:",
-		"  Upgrade: run kei upgrade on each runtime host",
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("summary missing %q:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, testCLIToken) {
-		t.Fatal("summary printed the CLI token")
+	if strings.Contains(out, "minimum") || strings.Contains(out, "runtime installation") || strings.Contains(out, testCLIToken) {
+		t.Fatalf("summary includes retired minimum compliance or a credential: %q", out)
 	}
 }
 
 func TestLoginUpdateSummaryFailuresAreSilent(t *testing.T) {
 	stubUpdateCheck(t, updatecheck.Versions{}, errors.New("offline"), "", nil)
-	server := loginSummaryServer(t, http.StatusInternalServerError, `{"error":"boom"}`, "")
-	store := &memoryCredentialStore{server: server.URL, token: testCLIToken}
 	var stdout bytes.Buffer
-	writeLoginUpdateSummary(context.Background(), &stdout, server.Client(), server.URL, store, "v0.3.7")
+	writeLoginUpdateSummary(context.Background(), &stdout, "v0.3.7")
 	if stdout.Len() != 0 {
-		t.Fatalf("summary printed %q when every lookup failed", stdout.String())
-	}
-}
-
-func TestLoginUpdateSummaryOrgMinimumUnknown(t *testing.T) {
-	stubUpdateCheck(t, updatecheck.Versions{}, errors.New("offline"), "", nil)
-	installations := `{"runtime_installations":[{"id":"i-2","display_name":"teams","runtime_version":"0.9.0","below_minimum_version":true}]}`
-	server := loginSummaryServer(t, http.StatusOK, installations, "")
-	store := &memoryCredentialStore{server: server.URL, token: testCLIToken}
-	var stdout bytes.Buffer
-	writeLoginUpdateSummary(context.Background(), &stdout, server.Client(), server.URL, store, "v0.3.7")
-	if !strings.Contains(stdout.String(), "  teams: kei-proxy 0.9.0, needs the org minimum; missing:") {
-		t.Fatalf("summary:\n%s", stdout.String())
+		t.Fatalf("summary printed %q when the release lookup failed", stdout.String())
 	}
 }
 
 func TestLoginUpdateSummaryReleaseCheckDisabled(t *testing.T) {
 	s := stubUpdateCheck(t, updatecheck.Versions{Kei: "0.4.0"}, nil, "", map[string]string{"KEI_NO_UPDATE_CHECK": "1"})
-	server := loginSummaryServer(t, http.StatusOK, `{"runtime_installations":[]}`, "")
-	store := &memoryCredentialStore{server: server.URL, token: testCLIToken}
 	var stdout bytes.Buffer
-	writeLoginUpdateSummary(context.Background(), &stdout, server.Client(), server.URL, store, "v0.3.7")
-	if s.resolves != 0 || strings.Contains(stdout.String(), "Versions:") {
-		t.Fatalf("release check ran although disabled: %q", stdout.String())
-	}
-	if stdout.String() != "Runtime installations: none below the org minimum runtime version\n" {
-		t.Fatalf("summary = %q", stdout.String())
+	writeLoginUpdateSummary(context.Background(), &stdout, "v0.3.7")
+	if s.resolves != 0 || stdout.Len() != 0 {
+		t.Fatalf("release check ran or printed output although disabled: %q", stdout.String())
 	}
 }

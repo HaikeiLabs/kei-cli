@@ -22,7 +22,6 @@ var runtimeReporterIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,64}$`)
 type runtimeUpdateInstructions struct {
 	DesiredRelease    *string `json:"desired_runtime_release"`
 	UpdateMode        string  `json:"runtime_update_mode"`
-	MinimumVersion    *string `json:"min_runtime_version"`
 	VersionReporterID string  `json:"version_reporter_id,omitempty"`
 }
 
@@ -136,22 +135,17 @@ func runRuntimeUpdateCommand(args []string, stdout, stderr io.Writer, client *ht
 	if instructions.DesiredRelease != nil && strings.TrimSpace(*instructions.DesiredRelease) != "" {
 		desired = strings.TrimSpace(*instructions.DesiredRelease)
 	}
-	minimum := "(not set)"
-	if instructions.MinimumVersion != nil && strings.TrimSpace(*instructions.MinimumVersion) != "" {
-		minimum = strings.TrimSpace(*instructions.MinimumVersion)
-	}
 	result := struct {
 		Desired string `json:"desired_runtime_version"`
 		Current string `json:"current_runtime_version"`
 		Latest  string `json:"latest_runtime_version"`
-		Minimum string `json:"min_runtime_version"`
 		Mode    string `json:"runtime_update_mode"`
-	}{Desired: desired, Current: valueOrUnknown(currentRuntime), Latest: valueOrUnknown(latestRuntime), Minimum: minimum, Mode: instructions.UpdateMode}
+	}{Desired: desired, Current: valueOrUnknown(currentRuntime), Latest: valueOrUnknown(latestRuntime), Mode: instructions.UpdateMode}
 	if *asJSON {
 		_ = json.NewEncoder(stdout).Encode(result)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Minimum desired kei-proxy version: %s\nCurrent kei-proxy version: %s\nLatest bundled kei-proxy version: %s\nMinimum runtime version: %s\nUpdate mode: %s\n", desired, result.Current, result.Latest, minimum, result.Mode)
+	fmt.Fprintf(stdout, "Minimum desired kei-proxy version: %s\nCurrent kei-proxy version: %s\nLatest bundled kei-proxy version: %s\nUpdate mode: %s\n", desired, result.Current, result.Latest, result.Mode)
 	return 0
 }
 
