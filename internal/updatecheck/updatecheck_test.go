@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -230,75 +229,22 @@ func TestSuppressed(t *testing.T) {
 	}
 }
 
-func TestBelowMinimum(t *testing.T) {
-	got := BelowMinimum([]Installation{
-		{Name: "laptop", Version: "0.12.0"},
-		{Name: "openwebui", Version: "0.10.1", BelowMinimum: true},
-		{Name: "never-heartbeat", BelowMinimum: true},
-		{Name: "teams", Version: "0.9.0", BelowMinimum: true},
+func TestWriteLoginSummary(t *testing.T) {
+	var buf bytes.Buffer
+	WriteLoginSummary(&buf, LoginSummary{
+		Status:     Status{Installed: Versions{Kei: "0.3.0", Proxy: "0.12.0"}, Latest: Versions{Kei: "0.3.0", Proxy: "0.12.0"}},
+		HaveLatest: true,
 	})
-	if len(got) != 2 || got[0].Name != "openwebui" || got[1].Name != "teams" {
-		t.Fatalf("BelowMinimum() = %+v", got)
+	want := "Versions: kei 0.3.0 installed, 0.3.0 latest; kei-proxy 0.12.0 installed, 0.12.0 latest (up to date)\n"
+	if buf.String() != want {
+		t.Fatalf("got %q, want %q", buf.String(), want)
 	}
 }
 
-func TestWriteLoginSummary(t *testing.T) {
-	t.Run("up to date, all runtimes current", func(t *testing.T) {
-		var buf bytes.Buffer
-		WriteLoginSummary(&buf, LoginSummary{
-			Status:     Status{Installed: Versions{Kei: "0.3.0", Proxy: "0.12.0"}, Latest: Versions{Kei: "0.3.0", Proxy: "0.12.0"}},
-			HaveLatest: true, HaveInstallations: true,
-		})
-		want := "Versions: kei 0.3.0 installed, 0.3.0 latest; kei-proxy 0.12.0 installed, 0.12.0 latest (up to date)\n" +
-			"Runtime installations: none below the org minimum runtime version\n"
-		if buf.String() != want {
-			t.Fatalf("got:\n%s\nwant:\n%s", buf.String(), want)
-		}
-	})
-	t.Run("stale CLI and runtimes below the minimum", func(t *testing.T) {
-		var buf bytes.Buffer
-		WriteLoginSummary(&buf, LoginSummary{
-			Status:     Status{Installed: Versions{Kei: "0.2.0", Proxy: "0.9.0"}, Latest: Versions{Kei: "0.3.0", Proxy: "0.12.0"}},
-			HaveLatest: true, HaveInstallations: true, OrgMinimum: "0.12.0",
-			BelowMinimum: []Installation{{Name: "openwebui", Version: "0.10.1", BelowMinimum: true}},
-		})
-		out := buf.String()
-		for _, want := range []string{
-			"Versions: kei 0.2.0 installed, 0.3.0 latest; kei-proxy 0.9.0 installed, 0.12.0 latest\n",
-			"kei 0.3.0 is available (you have 0.2.0; kei-proxy 0.9.0 -> 0.12.0) — run kei upgrade\n",
-			"1 runtime installation is below the org minimum runtime version (0.12.0):\n",
-			"  openwebui: kei-proxy 0.10.1, needs 0.12.0 or later; missing: bundle features gated above its version are left out of its policy bundle\n",
-			"  Upgrade: run kei upgrade on each runtime host (container runtimes: deploy the new kei-proxy image), then restart kei-proxy.\n",
-		} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("output missing %q:\n%s", want, out)
-			}
-		}
-	})
-	t.Run("org minimum unknown", func(t *testing.T) {
-		var buf bytes.Buffer
-		WriteLoginSummary(&buf, LoginSummary{
-			HaveInstallations: true,
-			BelowMinimum:      []Installation{{Name: "a", Version: "0.1.0", BelowMinimum: true}, {Name: "b", Version: "0.2.0", BelowMinimum: true}},
-		})
-		out := buf.String()
-		if strings.Contains(out, "Versions:") {
-			t.Fatalf("printed a version line without a known latest release:\n%s", out)
-		}
-		for _, want := range []string{
-			"2 runtime installations are below the org minimum runtime version:\n",
-			"  a: kei-proxy 0.1.0, needs the org minimum; missing:",
-		} {
-			if !strings.Contains(out, want) {
-				t.Fatalf("output missing %q:\n%s", want, out)
-			}
-		}
-	})
-	t.Run("nothing known prints nothing", func(t *testing.T) {
-		var buf bytes.Buffer
-		WriteLoginSummary(&buf, LoginSummary{})
-		if buf.Len() != 0 {
-			t.Fatalf("got %q, want nothing", buf.String())
-		}
-	})
+func TestWriteLoginSummaryWithoutLatestReleasePrintsNothing(t *testing.T) {
+	var buf bytes.Buffer
+	WriteLoginSummary(&buf, LoginSummary{})
+	if buf.Len() != 0 {
+		t.Fatalf("got %q, want nothing", buf.String())
+	}
 }

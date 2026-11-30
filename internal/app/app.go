@@ -276,9 +276,7 @@ func runLoginCommand(version string, args []string, stdout, stderr io.Writer, cl
 		fmt.Fprintf(stderr, "login failed: %v\n", err)
 		return 1
 	}
-	if baseURL, err := normalizedKeiWebURL(keiWebURL()); err == nil {
-		writeLoginUpdateSummary(context.Background(), stdout, client, baseURL, store, version)
-	}
+	writeLoginUpdateSummary(context.Background(), stdout, version)
 	maybePromptSkillsUpdate(skillsPromptStdin, isTerminalReader(skillsPromptStdin), stdout, stderr, client, *installSkills)
 	return 0
 }

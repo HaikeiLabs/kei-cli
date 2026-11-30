@@ -39,7 +39,7 @@ func TestReadRuntimeUpdateInstructionsAuthenticated(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer synthetic-runtime-token" {
 			t.Errorf("authorization header missing")
 		}
-		_, _ = w.Write([]byte(`{"desired_runtime_release":"v1.2.3","runtime_update_mode":"notify","min_runtime_version":"v1.0.0","version_reporter_id":"primary-runtime"}`))
+		_, _ = w.Write([]byte(`{"desired_runtime_release":"v1.2.3","runtime_update_mode":"notify","version_reporter_id":"primary-runtime"}`))
 	}))
 	defer server.Close()
 	config := runtimeConfig{ControlPlaneURL: server.URL, RuntimeToken: "synthetic-runtime-token", HarnessURL: "http://127.0.0.1:8088"}
@@ -47,14 +47,14 @@ func TestReadRuntimeUpdateInstructionsAuthenticated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.DesiredRelease == nil || *got.DesiredRelease != "v1.2.3" || got.UpdateMode != "notify" || got.MinimumVersion == nil || *got.MinimumVersion != "v1.0.0" || got.VersionReporterID != "primary-runtime" {
+	if got.DesiredRelease == nil || *got.DesiredRelease != "v1.2.3" || got.UpdateMode != "notify" || got.VersionReporterID != "primary-runtime" {
 		t.Fatalf("instructions = %+v", got)
 	}
 }
 
 func TestRuntimeUpdateInspectionUsesProxyRuntimeVersions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"desired_runtime_release":"v1.2.3","runtime_update_mode":"report","min_runtime_version":"v1.0.0"}`))
+		_, _ = w.Write([]byte(`{"desired_runtime_release":"v1.2.3","runtime_update_mode":"report"}`))
 	}))
 	defer server.Close()
 	writeRuntimeUpdateConfig(t, server.URL)
@@ -67,12 +67,12 @@ func TestRuntimeUpdateInspectionUsesProxyRuntimeVersions(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
 	}
-	for _, expected := range []string{"Minimum desired kei-proxy version: v1.2.3", "Current kei-proxy version: 1.2.0", "Latest bundled kei-proxy version: 1.3.0", "Minimum runtime version: v1.0.0", "Update mode: report"} {
+	for _, expected := range []string{"Minimum desired kei-proxy version: v1.2.3", "Current kei-proxy version: 1.2.0", "Latest bundled kei-proxy version: 1.3.0", "Update mode: report"} {
 		if !strings.Contains(stdout.String(), expected) {
 			t.Errorf("output missing %q:\n%s", expected, stdout.String())
 		}
 	}
-	if strings.Contains(stdout.String(), "apply") || strings.Contains(stdout.String(), "1.4.0") {
+	if strings.Contains(stdout.String(), "apply") || strings.Contains(stdout.String(), "1.4.0") || strings.Contains(stdout.String(), "min_runtime_version") || strings.Contains(stdout.String(), "Minimum runtime version") {
 		t.Fatalf("inspection output exposes bundle/CLI release or implies an automatic apply: %s", stdout.String())
 	}
 }

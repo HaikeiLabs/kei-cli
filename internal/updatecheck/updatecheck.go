@@ -291,86 +291,28 @@ func Suppressed(o Options) bool {
 	return false
 }
 
-// Installation is one runtime installation as the catalog lists it.
-type Installation struct {
-	Name         string
-	Version      string
-	BelowMinimum bool
-}
-
-// BelowMinimum keeps the installations the catalog flags as below the org
-// minimum runtime version and that reported a version.
-func BelowMinimum(items []Installation) []Installation {
-	var out []Installation
-	for _, item := range items {
-		if item.BelowMinimum && item.Version != "" {
-			out = append(out, item)
-		}
-	}
-	return out
-}
-
-// LoginSummary is what kei login reports after a successful login.
+// LoginSummary is the release-version information printed after a successful
+// login when the optional update check succeeds.
 type LoginSummary struct {
 	Status     Status
 	HaveLatest bool
-	// HaveInstallations is false when the installation list could not be
-	// read; the runtime part is then left out.
-	HaveInstallations bool
-	// OrgMinimum is the org's minimum runtime version, "" when unknown.
-	OrgMinimum   string
-	BelowMinimum []Installation
 }
 
-// missingBelowMinimum says what an admin loses while a runtime is below the
-// minimum: the catalog omits every bundle field gated above the runtime's
-// version (backwards compatible by omission).
-const missingBelowMinimum = "bundle features gated above its version are left out of its policy bundle"
-
-// WriteLoginSummary prints the short post-login summary. It prints nothing
-// for the parts that could not be determined.
+// WriteLoginSummary prints the short post-login release summary. It prints
+// nothing when the update check could not determine the latest versions.
 func WriteLoginSummary(w io.Writer, s LoginSummary) {
-	_, _ = io.WriteString(w, loginSummaryText(s))
-}
-
-func loginSummaryText(s LoginSummary) string {
-	var b strings.Builder
-	if s.HaveLatest {
-		line := "Versions: " + s.Status.Summary()
-		notice := s.Status.Notice()
-		if notice == "" {
-			line += " (up to date)"
-		}
-		fmt.Fprintln(&b, line)
-		if notice != "" {
-			fmt.Fprintln(&b, notice)
-		}
+	if !s.HaveLatest {
+		return
 	}
-	if !s.HaveInstallations {
-		return b.String()
+	line := "Versions: " + s.Status.Summary()
+	notice := s.Status.Notice()
+	if notice == "" {
+		line += " (up to date)"
 	}
-	if len(s.BelowMinimum) == 0 {
-		fmt.Fprintln(&b, "Runtime installations: none below the org minimum runtime version")
-		return b.String()
+	fmt.Fprintln(w, line)
+	if notice != "" {
+		fmt.Fprintln(w, notice)
 	}
-	minimum := ""
-	if s.OrgMinimum != "" {
-		minimum = " (" + s.OrgMinimum + ")"
-	}
-	if len(s.BelowMinimum) == 1 {
-		fmt.Fprintf(&b, "1 runtime installation is below the org minimum runtime version%s:\n", minimum)
-	} else {
-		fmt.Fprintf(&b, "%d runtime installations are below the org minimum runtime version%s:\n", len(s.BelowMinimum), minimum)
-	}
-	needed := "the org minimum"
-	if s.OrgMinimum != "" {
-		needed = s.OrgMinimum + " or later"
-	}
-	for _, item := range s.BelowMinimum {
-		fmt.Fprintf(&b, "  %s: kei-proxy %s, needs %s; missing: %s\n", item.Name, item.Version, needed, missingBelowMinimum)
-	}
-	fmt.Fprintln(&b, "  Upgrade: run kei upgrade on each runtime host (container runtimes: deploy the new kei-proxy image), then restart kei-proxy.")
-	return b.String()
 }
 
 // Compare orders two release versions by semver: -1 if a is older than b, 0
