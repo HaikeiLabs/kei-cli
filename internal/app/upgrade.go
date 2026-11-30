@@ -66,10 +66,10 @@ var releaseVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9
 // runUpgradeCommand installs the published platform binary directly from S3.
 // The archive checksum is verified before extraction or replacement.
 func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Client, executable func() (string, error), getenv func(string) string) int {
-	return runUpgradeCommandMode(args, stdout, stderr, client, executable, getenv, true, false)
+	return runUpgradeCommandMode(args, stdout, stderr, client, executable, getenv, true)
 }
 
-func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http.Client, executable func() (string, error), getenv func(string) string, requireSignedManifest, requireExplicitVersion bool) int {
+func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http.Client, executable func() (string, error), getenv func(string) string, requireSignedManifest bool) int {
 	lc := newCommandFlags("", "upgrade", "Upgrade the CLI to a newer release", stdout, stderr)
 	requested := lc.fs.String("version", "latest", "release version to install (default: latest)")
 	force := lc.fs.Bool("force", false, "reinstall even when the running version already matches the target")
@@ -83,10 +83,6 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 	}
 	version := strings.TrimSpace(*requested)
 	explicit := version != "latest"
-	if requireExplicitVersion && !explicit {
-		fmt.Fprintln(stderr, "upgrade apply requires an explicit --version VERSION")
-		return 2
-	}
 	if explicit {
 		if !releaseVersionPattern.MatchString(version) || strings.ContainsAny(version, "/\\") {
 			fmt.Fprintln(stderr, "upgrade failed: invalid version; expected VERSION or vVERSION")
@@ -140,25 +136,25 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 		manifestData, fetchErr := fetchRelease(client, manifestURL, 1<<20)
 		if fetchErr != nil {
 			setReportFailure("verification_failed")
-			fmt.Fprintf(stderr, "upgrade apply failed: fetch signed release manifest: %v\n", fetchErr)
+			fmt.Fprintf(stderr, "upgrade failed: fetch signed release manifest: %v\n", fetchErr)
 			return 1
 		}
 		signature, fetchErr := fetchRelease(client, manifestURL+".asc", 1<<20)
 		if fetchErr != nil {
 			setReportFailure("verification_failed")
-			fmt.Fprintf(stderr, "upgrade apply failed: fetch signed release manifest signature: %v\n", fetchErr)
+			fmt.Fprintf(stderr, "upgrade failed: fetch signed release manifest signature: %v\n", fetchErr)
 			return 1
 		}
 		manifest, verifyErr := verifyRuntimeReleaseManifest(manifestData, signature, version)
 		if verifyErr != nil {
 			setReportFailure("verification_failed")
-			fmt.Fprintf(stderr, "upgrade apply failed: %v\n", verifyErr)
+			fmt.Fprintf(stderr, "upgrade failed: %v\n", verifyErr)
 			return 1
 		}
 		artifact, artifactErr := runtimeArtifactFor(manifest, runtime.GOOS, runtime.GOARCH, version)
 		if artifactErr != nil {
 			setReportFailure("unsupported_platform")
-			fmt.Fprintf(stderr, "upgrade apply failed: %v\n", artifactErr)
+			fmt.Fprintf(stderr, "upgrade failed: %v\n", artifactErr)
 			return 1
 		}
 		signedArtifact = &artifact
@@ -213,7 +209,7 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 	if signedArtifact != nil {
 		if err := verifyArtifactDigest(cliArchive, signedArtifact.SHA256); err != nil {
 			setReportFailure("verification_failed")
-			fmt.Fprintf(stderr, "upgrade apply failed: %v\n", err)
+			fmt.Fprintf(stderr, "upgrade failed: %v\n", err)
 			return 1
 		}
 	}
@@ -245,14 +241,14 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 		}
 		if signedProxyVersion != "" && proxyVersion != signedProxyVersion {
 			setReportFailure("verification_failed")
-			fmt.Fprintf(stderr, "upgrade apply failed: bundled kei-proxy version %s does not match signed manifest version %s\n", proxyVersion, signedProxyVersion)
+			fmt.Fprintf(stderr, "upgrade failed: bundled kei-proxy version %s does not match signed manifest version %s\n", proxyVersion, signedProxyVersion)
 			return 1
 		}
 		newProxyVersion = proxyVersion
 		proxyTransition = runningProxy + " -> " + proxyVersion
 	} else if signedProxyVersion != "" {
 		setReportFailure("verification_failed")
-		fmt.Fprintf(stderr, "upgrade apply failed: archive is missing kei-proxy %s from the signed manifest\n", signedProxyVersion)
+		fmt.Fprintf(stderr, "upgrade failed: archive is missing kei-proxy %s from the signed manifest\n", signedProxyVersion)
 		return 1
 	}
 	if err := os.Rename(cliStage, current); err != nil {

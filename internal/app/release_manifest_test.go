@@ -146,12 +146,11 @@ func sha256sum(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func TestUpgradeApplyRequiresExplicitSignedManifest(t *testing.T) {
-	current, _ := installedPair(t, "0.1.0", "0.1.0")
+func TestUpgradeRejectsRemovedApplySubcommand(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := runUpgradeCommandMode(nil, &stdout, &stderr, nil, func() (string, error) { return current, nil }, func(string) string { return "https://release.test" }, true, true)
-	if code != 2 || !strings.Contains(stderr.String(), "requires an explicit --version") {
-		t.Fatalf("apply without version = %d, stdout %q stderr %q", code, stdout.String(), stderr.String())
+	code := runUpgradeCommand([]string{"apply", "--version", "0.2.0"}, &stdout, &stderr, nil, func() (string, error) { return "", nil }, func(string) string { return "https://release.test" })
+	if code != 2 || !strings.Contains(stderr.String(), "upgrade accepts no positional arguments") {
+		t.Fatalf("removed apply subcommand = %d, stdout %q stderr %q", code, stdout.String(), stderr.String())
 	}
 }
 

@@ -97,11 +97,11 @@ signature at `manifest.json.asc`. The manifest maps the approved `v<version>`
 release identifier to the kei-cli and bundled kei-proxy versions and the four
 platform archive paths and SHA-256 checksums. Artifact paths are relative to
 the release storage origin; clients choose the origin themselves. The release
-workflow signs this metadata with the existing release key. Both
-Every `kei upgrade` form verifies this versioned signed manifest: the
-no-argument form resolves `latest.txt` first, while `--version VERSION` and
-`apply --version VERSION` select a version explicitly. Verification checks the
-detached signature against pinned public-key fingerprint
+workflow signs this metadata with the existing release key. Every
+`kei upgrade` form verifies this versioned signed manifest: the no-argument
+form resolves `latest.txt` first; `--version VERSION` selects an explicit
+version. Verification checks the detached signature against pinned public-key
+fingerprint
 `BA6DF1D58BA30A692EABFA6F12604CCEDB8C42AF` and checks the selected archive
 against the signed SHA-256 and release checksums. The committed public key is
 pinned by this fingerprint; the user believes it is the release signer. The

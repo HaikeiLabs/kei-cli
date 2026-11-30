@@ -82,8 +82,8 @@ func TestDesiredProxyVersionNoticeIsRateLimitedAndExplicit(t *testing.T) {
 		_, _ = w.Write([]byte(`{"desired_runtime_release":"v0.2.0","runtime_update_mode":"notify"}`))
 	}))
 	defer server.Close()
-	writeRuntimeUpdateConfig(t, server.URL)
 	stubUpdateCheck(t, updatecheck.Versions{}, nil, "", nil)
+	writeRuntimeUpdateConfig(t, server.URL)
 	updateCheckStdoutTTY = func(any) bool { return true }
 	oldResolve, oldLocal := resolveLatestRuntimeRelease, localProxyRuntimeVersion
 	resolveLatestRuntimeRelease = func(*http.Client) (string, string, error) { return "0.3.0", "0.2.5", nil }
@@ -93,9 +93,9 @@ func TestDesiredProxyVersionNoticeIsRateLimitedAndExplicit(t *testing.T) {
 	var stderr bytes.Buffer
 	finish := startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "9.9.9")
 	finish()
-	want := "Desired kei-proxy version 0.2.0 — apply explicitly with: kei upgrade apply --version 0.3.0"
+	want := "Desired kei-proxy version 0.2.0 — upgrade explicitly with: kei upgrade --version 0.3.0"
 	if !strings.Contains(stderr.String(), want) {
-		t.Fatalf("notice = %q, want target and explicit apply command", stderr.String())
+		t.Fatalf("notice = %q, want target and explicit upgrade command", stderr.String())
 	}
 	stderr.Reset()
 	startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "9.9.9")()
@@ -107,8 +107,8 @@ func TestDesiredProxyVersionNoticeIsRateLimitedAndExplicit(t *testing.T) {
 func TestDesiredReleaseNoticeIgnoresOldServer404(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
-	writeRuntimeUpdateConfig(t, server.URL)
 	stubUpdateCheck(t, updatecheck.Versions{}, nil, "", nil)
+	writeRuntimeUpdateConfig(t, server.URL)
 	updateCheckStdoutTTY = func(any) bool { return true }
 	var stdout, stderr bytes.Buffer
 	startDesiredReleaseNotice("bot", []string{"status"}, &stdout, &stderr, "0.1.0")()

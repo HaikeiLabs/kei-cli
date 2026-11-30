@@ -258,11 +258,17 @@ func recordDesiredNotice(path, target string, now time.Time) error {
 	return os.Rename(tmp, path)
 }
 
+type desiredNoticeResult struct {
+	message        string
+	suppressLatest bool
+}
+
 // startDesiredReleaseNotice performs a best-effort authenticated policy read.
 // It only advises; it never starts an upgrade. The notice is rate limited per
 // target and contains the explicit command an operator can choose to run.
-func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.Writer, _ string) func() {
-	noop := func() {}
+// An active notify target also takes precedence over the generic latest notice.
+func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.Writer, _ string) func() bool {
+	noop := func() bool { return false }
 	if skipUpdateNotice(command, args) || updatecheck.Suppressed(updatecheck.Options{
 		Getenv: updateCheckGetenv, ConfigDisabled: updateCheckConfigDisabled(),
 		StdoutTTY: updateCheckStdoutTTY(stdout), Args: args,
@@ -278,47 +284,52 @@ func startDesiredReleaseNotice(command string, args []string, stdout, stderr io.
 		return noop
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
-	result := make(chan string, 1)
+	result := make(chan desiredNoticeResult, 1)
 	go func() {
 		instructions, err := readRuntimeUpdateInstructions(ctx, &http.Client{Timeout: updateCheckTimeout}, config)
-		if err != nil || instructions.UpdateMode != "notify" || instructions.DesiredRelease == nil {
-			result <- ""
+		if err != nil || instructions.UpdateMode != "notify" || instructions.DesiredRelease == nil || strings.TrimSpace(*instructions.DesiredRelease) == "" {
+			result <- desiredNoticeResult{}
 			return
 		}
+		outcome := desiredNoticeResult{suppressLatest: true}
 		target := strings.TrimPrefix(strings.TrimSpace(*instructions.DesiredRelease), "v")
 		current := localProxyRuntimeVersion()
 		if !releaseVersionPattern.MatchString(target) || !releaseVersionPattern.MatchString(current) || compareVersions(current, target) >= 0 {
-			result <- ""
+			result <- outcome
 			return
 		}
 		bundleID, latestProxy, err := resolveLatestRuntimeRelease(&http.Client{Timeout: updateCheckTimeout})
 		if err != nil || !releaseVersionPattern.MatchString(latestProxy) || bundleID == "" {
-			result <- ""
+			result <- outcome
 			return
 		}
 		statePath, err := desiredNoticeStatePath()
 		if err != nil || !desiredNoticeAllowed(statePath, target, time.Now()) {
-			result <- ""
+			result <- outcome
 			return
 		}
 		if err := recordDesiredNotice(statePath, target, time.Now()); err != nil {
-			result <- ""
+			result <- outcome
 			return
 		}
 		if compareVersions(latestProxy, target) < 0 {
-			result <- fmt.Sprintf("Desired kei-proxy version %s is newer than the latest signed bundle (%s); no compatible runtime update is available yet.", target, latestProxy)
+			outcome.message = fmt.Sprintf("Desired kei-proxy version %s is newer than the latest signed bundle (%s); no compatible runtime update is available yet.", target, latestProxy)
+			result <- outcome
 			return
 		}
-		result <- fmt.Sprintf("Desired kei-proxy version %s — apply explicitly with: kei upgrade apply --version %s", target, bundleID)
+		outcome.message = fmt.Sprintf("Desired kei-proxy version %s — upgrade explicitly with: kei upgrade --version %s", target, bundleID)
+		result <- outcome
 	}()
-	return func() {
+	return func() bool {
 		defer cancel()
 		select {
-		case line := <-result:
-			if line != "" {
-				fmt.Fprintln(stderr, line)
+		case outcome := <-result:
+			if outcome.message != "" {
+				fmt.Fprintln(stderr, outcome.message)
 			}
+			return outcome.suppressLatest
 		case <-ctx.Done():
+			return false
 		}
 	}
 }

@@ -71,23 +71,21 @@ installation required):
 ```sh
 kei upgrade                         # latest stable, signed-manifest verified release
 kei upgrade --version 0.2.0         # pin a release (optional leading v accepted)
-kei upgrade apply --version 0.2.0   # explicitly apply a signed, versioned release
-kei runtime update inspect         # inspect desired, latest and minimum versions
+kei runtime update inspect         # inspect desired, current and latest proxy versions
 ```
 
-`kei upgrade` resolves `latest.txt`; all three upgrade forms then require the
+`kei upgrade` resolves `latest.txt`; both upgrade forms then require the
 versioned signed runtime manifest. They verify its detached signature against
 the pinned release-signing public-key fingerprint, check the selected archive
 against the signed SHA-256 and release checksums, then replace `kei` and the
-bundled sibling `kei-proxy`. `apply` is explicit-only and is the command used
-in desired-release notices. The no-argument spelling remains compatible for
+bundled sibling `kei-proxy`. The no-argument spelling remains compatible for
 latest-release installs, but it is not a checksum-only fallback. Every upgrade
 fails closed if the manifest, signature, signer, or checksum is missing or
 invalid; historical releases without signed manifests are not supported by
 these upgrade commands. Neither a notice nor a policy read runs an upgrade; the
-operator must invoke an upgrade command. Both binaries are staged before replacement. The
-current executable's directory must be writable. To use a mirror or alternate
-endpoint, set `AWS_S3_RELEASES_URL_BASE`; otherwise `https://kei-cli-releases.s3.us-east-1.amazonaws.com`
+operator must invoke an upgrade command. Both binaries are staged before
+replacement. The current executable's directory must be writable. To use a
+mirror or alternate endpoint, set `AWS_S3_RELEASES_URL_BASE`; otherwise `https://kei-cli-releases.s3.us-east-1.amazonaws.com`
 is used. `gpg` is required for every `kei upgrade` form. The standalone `install.sh`
 bootstrap installer retains its existing SHA-256-checksum behavior.
 
@@ -104,12 +102,12 @@ or restart the process`.
 
 #### Runtime update inspection and notice
 
-`kei runtime update inspect` reads the authenticated runtime's desired release,
-update mode, and minimum version. It displays those separately from the latest
-stable release. In `notify` mode, an interactive command may print a notice at
-most once per day for a desired target; the notice includes the exact
-`kei upgrade apply --version VERSION` command. No command automatically applies
-a desired release.
+`kei runtime update inspect` reads the authenticated runtime's desired proxy
+version and update mode. It displays those separately from the current and
+latest available bundled proxy versions. In `notify` mode, an interactive
+command may print a notice at most once per day for a desired target; the notice
+includes the exact `kei upgrade --version VERSION` command. No command
+automatically applies a desired release.
 
 Post-apply status uses the `version_reporter_id` returned by the authenticated
 runtime update-instructions API for that installation; operators do not need

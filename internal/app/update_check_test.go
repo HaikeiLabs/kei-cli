@@ -36,6 +36,7 @@ type updateCheckStubs struct {
 // latest release and installed kei-proxy, and a fake terminal.
 func stubUpdateCheck(t *testing.T, latest updatecheck.Versions, resolveErr error, installedProxy string, env map[string]string) *updateCheckStubs {
 	t.Helper()
+	t.Setenv("HOME", t.TempDir())
 	s := &updateCheckStubs{statePath: filepath.Join(t.TempDir(), "kei-update-check.json")}
 	saved := struct {
 		getenv   func(string) string

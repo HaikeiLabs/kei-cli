@@ -126,11 +126,10 @@ func cliVersion(version string) string {
 	return strings.TrimPrefix(strings.TrimSpace(version), "v")
 }
 
-// startUpdateNotice starts the daily release check alongside the command and
-// returns a function that, once the command is done, prints the one-line
-// upgrade notice on stderr. It waits for the check only until the timeout
-// that began when the check started, and prints nothing when suppressed,
-// offline or up to date.
+// startUpdateNotice starts the policy and daily release checks alongside the
+// command. Afterward, an active notify target takes precedence over the generic
+// latest-release notice. Both remain local, best-effort notices and wait only
+// until their respective short timeouts.
 func skipUpdateNotice(command string, args []string) bool {
 	return updateNoticeSkips[command] || (command == "runtime" && len(args) > 0 && args[0] == "update")
 }
@@ -143,32 +142,38 @@ func startUpdateNotice(command string, args []string, stdout, stderr io.Writer, 
 		StdoutTTY:      updateCheckStdoutTTY(stdout),
 		Args:           args,
 	}) {
-		return desiredFinish
+		return func() { desiredFinish() }
 	}
 	var debug strings.Builder
 	checker, ok := newUpdateChecker(&debug)
 	if !ok {
-		return desiredFinish
+		return func() { desiredFinish() }
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), updateCheckTimeout)
-	result := make(chan string, 1)
+	latestReady := make(chan struct{}, 1)
 	go func() {
-		result <- checker.Notice(ctx, func() updatecheck.Versions {
-			return updatecheck.Versions{Kei: cliVersion(version), Proxy: updateCheckInstalledProxy()}
-		})
+		checker.Latest(ctx)
+		latestReady <- struct{}{}
 	}()
 	return func() {
 		defer cancel()
+		latestLoaded := false
 		select {
-		case line := <-result:
-			out := debug.String()
-			if line != "" {
-				out += line + "\n"
-			}
-			_, _ = io.WriteString(stderr, out)
+		case <-latestReady:
+			latestLoaded = true
 		case <-ctx.Done():
 		}
-		desiredFinish()
+		if desiredFinish() || !latestLoaded {
+			return
+		}
+		line := checker.Notice(ctx, func() updatecheck.Versions {
+			return updatecheck.Versions{Kei: cliVersion(version), Proxy: updateCheckInstalledProxy()}
+		})
+		out := debug.String()
+		if line != "" {
+			out += line + "\n"
+		}
+		_, _ = io.WriteString(stderr, out)
 	}
 }
 
