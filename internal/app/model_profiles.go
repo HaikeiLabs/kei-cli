@@ -137,12 +137,12 @@ func validateModelProfileEndpoint(raw string) error {
 var (
 	secretNameAzure    = regexp.MustCompile(`^[0-9A-Za-z-]{1,127}$`)
 	secretNameAWS      = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]{1,512}$`)
-	secretNameGCP      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+	secretNameGCP      = regexp.MustCompile(`^[a-z][a-z0-9-]{0,254}$`)
 	secretVersionAzure = regexp.MustCompile(`^[0-9a-fA-F]{32}$`)
 	secretVersionGCP   = regexp.MustCompile(`^[0-9]{1,20}$`)
 )
 
-const secretNameRule = "--secret-name must be a secret name in the credential store (Azure Key Vault: 1-127 of 0-9 A-Z a-z -; AWS Secrets Manager: 1-512 of A-Z a-z 0-9 / _ + = . @ -; GCP Secret Manager: 1-255 of A-Z a-z 0-9 _ -), not a full reference"
+const secretNameRule = "--secret-name must be a secret name in the credential store (Azure Key Vault: 1-127 of 0-9 A-Z a-z -; AWS Secrets Manager: 1-512 of A-Z a-z 0-9 / _ + = . @ -; GCP Secret Manager: 1-255 of a-z 0-9 -, starting with a letter), not a full reference"
 
 const secretVersionRule = "--secret-version must be an Azure Key Vault version (32 hex characters) or a GCP Secret Manager version number; AWS Secrets Manager takes none"
 
