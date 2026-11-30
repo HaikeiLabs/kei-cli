@@ -60,14 +60,14 @@ func assertRequest(t *testing.T, got consoleRequest, method, path string) {
 
 func TestModelProfilesListOrg(t *testing.T) {
 	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
-		_, _ = w.Write([]byte(`[` + testProfileJSON + `,{"profile_id":"44444444-4444-4444-4444-444444444444","display_name":"old","endpoint":"https://old.example/v1","default_model":"gpt-old","auth_type":"api_key","status":"revoked"}]`))
+		_, _ = w.Write([]byte(`[` + testProfileJSON + `,{"profile_id":"44444444-4444-4444-4444-444444444444","display_name":"old","endpoint":"https://old.example/v1","default_model":"gpt-old","auth_type":"api_key","credential_source":"reference","status":"revoked"}]`))
 	})
 	var stdout, stderr bytes.Buffer
 	if code := runModelProfilesList(nil, &stdout, &stderr, http.DefaultClient, store); code != 0 {
 		t.Fatalf("list exit = %d, stderr=%s", code, stderr.String())
 	}
 	assertRequest(t, fake.only(t), http.MethodGet, orgProfilesPath)
-	want := "NAME     ID                                    MODEL    AUTH     STATUS   DEFAULT  ENDPOINT\nprimary  " + testProfileID + "  gpt-x    none     active   no       https://api.example.com/v1\nold      44444444-4444-4444-4444-444444444444  gpt-old  api_key  revoked  no       https://old.example/v1\n"
+	want := "NAME     ID                                    MODEL    AUTH     CREDENTIAL  STATUS   DEFAULT  ENDPOINT\nprimary  " + testProfileID + "  gpt-x    none     -           active   no       https://api.example.com/v1\nold      44444444-4444-4444-4444-444444444444  gpt-old  api_key  reference   revoked  no       https://old.example/v1\n"
 	if stdout.String() != want {
 		t.Fatalf("list output = %q, want %q", stdout.String(), want)
 	}
@@ -350,6 +350,148 @@ func TestModelProfilesUpdateRotateKeySealsToAssignedAgentRuntimes(t *testing.T) 
 	recipient := requests[2].Body["recipients"].([]any)[0].(map[string]any)
 	if opened, err := openKMP1ForTest(recipient["sealed_payload"].(string), testRuntimeID, "k1", private); err != nil || opened != testAPIKey {
 		t.Fatalf("runtime key opened %q, %v", opened, err)
+	}
+}
+
+const testSecretRef = "aws-secrets-manager://us-east-1/acme/openai"
+
+// TestModelProfilesCreateWithSecretRef proves a reference profile reads no
+// key, seals nothing, and still sends the resolved credential store.
+func TestModelProfilesCreateWithSecretRef(t *testing.T) {
+	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch r.Path {
+		case recipientsPath:
+			// No credential-sync runtime: a reference profile does not need one.
+			_, _ = w.Write([]byte(`{"credential_store_installation_id":"` + testStoreID + `","recipients":[]}`))
+		default:
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(testProfileJSON))
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{"--workspace", "Main", "--display-name", "primary", "--endpoint", "https://api.example.com/v1", "--auth-type", "api_key", "--default-model", "gpt-x", "--secret-ref", testSecretRef}
+	if code := runModelProfilesCreate(args, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 0 {
+		t.Fatalf("create exit = %d, stderr=%s", code, stderr.String())
+	}
+	requests := fake.all()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %#v", requests)
+	}
+	assertRequest(t, requests[0], http.MethodGet, recipientsPath)
+	create := requests[1]
+	assertRequest(t, create, http.MethodPost, wsProfilesPath)
+	if create.Body["secret_ref"] != testSecretRef || create.Body["credential_store_installation_id"] != testStoreID || create.Body["auth_type"] != "api_key" {
+		t.Fatalf("create body = %#v", create.Body)
+	}
+	if _, ok := create.Body["recipients"]; ok {
+		t.Fatalf("secret_ref profile must not send recipients: %#v", create.Body)
+	}
+}
+
+func TestModelProfilesCreateSecretRefNoStore(t *testing.T) {
+	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"recipients":[]}`))
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{"--display-name", "p", "--endpoint", "https://api.example.com/v1", "--auth-type", "api_key", "--default-model", "m", "--secret-ref", testSecretRef}
+	if code := runModelProfilesCreate(args, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 1 {
+		t.Fatalf("create exit = %d, want 1", code)
+	}
+	assertRequest(t, fake.only(t), http.MethodGet, recipientsPath)
+	if !strings.Contains(stderr.String(), "credential store not ready (no_store)") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestModelProfilesNoSyncRuntimeSuggestsSecretRef(t *testing.T) {
+	_, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"credential_store_installation_id":"` + testStoreID + `","recipients":[]}`))
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{"--display-name", "p", "--endpoint", "https://api.example.com/v1", "--auth-type", "api_key", "--default-model", "m"}
+	if code := runModelProfilesCreate(args, &stdout, &stderr, strings.NewReader(testAPIKey), http.DefaultClient, store); code != 1 {
+		t.Fatalf("create exit = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "no_sync_runtime") || !strings.Contains(stderr.String(), "--secret-ref") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestModelProfilesSecretRefValidation(t *testing.T) {
+	base := []string{"create", "--display-name", "x", "--endpoint", "https://e.example", "--default-model", "m"}
+	cases := []struct {
+		name  string
+		args  []string
+		stdin string
+		want  string
+	}{
+		{"create auth none", append(append([]string{}, base...), "--auth-type", "none", "--secret-ref", testSecretRef), "", "requires --auth-type api_key"},
+		{"create bad ref", append(append([]string{}, base...), "--auth-type", "api_key", "--secret-ref", "sk-oops"), "", "must be a secret reference"},
+		{"create piped key", append(append([]string{}, base...), "--auth-type", "api_key", "--secret-ref", testSecretRef), testAPIKey + "\n", "do not pipe a key"},
+		{"update auth none", []string{"update", testProfileID, "--auth-type", "none", "--secret-ref", testSecretRef}, "", "--auth-type none"},
+		{"update rotate", []string{"update", testProfileID, "--rotate-key", "--secret-ref", testSecretRef}, "", "--rotate-key"},
+		{"update piped key", []string{"update", testProfileID, "--secret-ref", testSecretRef}, testAPIKey, "do not pipe a key"},
+		{"update bad ref", []string{"update", testProfileID, "--secret-ref", "gcp/thing"}, "", "must be a secret reference"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newProfileConsole(t, failOnRequest(t))
+			var stdout, stderr bytes.Buffer
+			if code := runModelProfilesCommand(tc.args, &stdout, &stderr, strings.NewReader(tc.stdin), http.DefaultClient, store); code != 2 {
+				t.Fatalf("exit = %d, want 2 (stderr=%s)", code, stderr.String())
+			}
+			if fake.count() != 0 || !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("requests=%d stderr=%q, want %q", fake.count(), stderr.String(), tc.want)
+			}
+			if strings.Contains(stderr.String(), "sk-oops") || strings.Contains(stderr.String(), testAPIKey) {
+				t.Fatalf("stderr echoed a value: %q", stderr.String())
+			}
+		})
+	}
+}
+
+func TestValidateSecretRef(t *testing.T) {
+	for _, ref := range []string{
+		"aws-secrets-manager://us-east-1/acme/openai",
+		"https://acme.vault.azure.net/secrets/openai",
+		"https://acme.vault.azure.net/secrets/openai/0123abcd",
+		"projects/acme-prod/secrets/openai",
+		"projects/acme-prod/secrets/openai/versions/3",
+	} {
+		if err := validateSecretRef(ref); err != nil {
+			t.Errorf("validateSecretRef(%q) = %v", ref, err)
+		}
+	}
+	for _, ref := range []string{"", "openai", "sk-abc", "https://example.com/secrets/x", "aws-secrets-manager://us-east-1/a b"} {
+		if err := validateSecretRef(ref); err == nil {
+			t.Errorf("validateSecretRef(%q) = nil, want error", ref)
+		}
+	}
+}
+
+func TestModelProfilesUpdateSecretRef(t *testing.T) {
+	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch r.Path {
+		case recipientsPath:
+			_, _ = w.Write([]byte(`{"credential_store_installation_id":"` + testStoreID + `","recipients":[]}`))
+		default:
+			_, _ = w.Write([]byte(testProfileJSON))
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{testProfileID, "--auth-type", "api_key", "--secret-ref", testSecretRef}
+	if code := runModelProfilesUpdate(args, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 0 {
+		t.Fatalf("update exit = %d, stderr=%s", code, stderr.String())
+	}
+	requests := fake.all()
+	if len(requests) != 2 {
+		t.Fatalf("requests = %#v", requests)
+	}
+	assertRequest(t, requests[0], http.MethodGet, recipientsPath)
+	put := requests[1]
+	assertRequest(t, put, http.MethodPut, orgProfilesPath+"/"+testProfileID)
+	if len(put.Body) != 2 || put.Body["secret_ref"] != testSecretRef || put.Body["auth_type"] != "api_key" {
+		t.Fatalf("update body = %#v", put.Body)
 	}
 }
 
