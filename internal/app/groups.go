@@ -42,6 +42,13 @@ var groupsGroup = commandGroup{
 		{name: "delete", summary: "Delete a group"},
 		{name: "members", summary: "Manage group members"},
 	},
+	// ADR-049: the seeded members/admins groups are gone. The only built-in
+	// subjects are the two autogroup roles, so the help says so and never
+	// presents "members" or "admins" as groups.
+	description: "The built-in subjects autogroup:member (everyone in the workspace) and\n" +
+		"autogroup:admin (org owners and admins, and workspace admins) are roles,\n" +
+		"not groups; they are resolved from membership and are not shown by\n" +
+		"groups list.",
 }
 
 func runGroupsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {

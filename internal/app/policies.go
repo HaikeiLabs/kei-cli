@@ -824,14 +824,14 @@ func chooseToolGrantConnector(session *policySession, requested string, none boo
 func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("policy", "test", "Test a policy", stdout, stderr).WithArgs("TARGET")
 	workspace := workspaceFlag(lc.fs)
-	as := lc.fs.String("as", "", "subject to evaluate (e.g. group:Engineering)")
+	as := lc.fs.String("as", "", "subject to evaluate (e.g. group:Engineering, autogroup:member, autogroup:admin)")
 	jsonOutput := jsonFlag(lc.fs)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
 	}
 	if *as == "" || lc.fs.NArg() != 1 {
-		fmt.Fprintln(stderr, `policy test requires --as <who> and one target, e.g. kei policy test --as group:Engineering "shell:git"`)
+		fmt.Fprintln(stderr, `policy test requires --as <who> and one target, e.g. kei policy test --as autogroup:member "shell:git"`)
 		return 2
 	}
 	target := lc.fs.Arg(0)

@@ -21,6 +21,9 @@ type commandGroup struct {
 	// appear in commands).  For example, {"tools": "manifests"} means that
 	// "tools" is treated as "manifests" but only "manifests" appears in help.
 	aliases map[string]string
+	// description is an optional note printed between the commands list and
+	// the footer in the group help. Empty means no note is printed.
+	description string
 }
 
 // dispatch inspects args and returns one of:
@@ -61,6 +64,9 @@ func (g commandGroup) printUsage(w io.Writer) {
 	fmtStr := fmt.Sprintf("  %%%ds  %%s\n", -longest)
 	for _, c := range g.commands {
 		fmt.Fprintf(w, fmtStr, c.name, c.summary)
+	}
+	if g.description != "" {
+		fmt.Fprintln(w, "\n"+g.description)
 	}
 	fmt.Fprintf(w, "\nRun \"kei %s <command> -h\" for a command's flags.\n", g.name)
 }
