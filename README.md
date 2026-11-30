@@ -665,6 +665,9 @@ check the same readiness first and print the same message, for example
 the next step is the exact `kei credential-store put ...` command; the CLI
 never creates a store on its own. A connector that names an external secret
 with `--credential-ref` needs an active store but no credential-sync runtime.
+So does an API-key model profile created or updated with `--secret-ref`; when
+a model profile fails with `no_sync_runtime`, the message names `--secret-ref`
+as the alternative.
 
 ```sh
 # Create the credential store (or replace its configuration), then change one field.
@@ -685,6 +688,13 @@ kei model-profiles create --workspace Main --display-name local --endpoint https
 <secret-manager read> | kei model-profiles create --workspace Main --agent AGENT_ID \
   --display-name openai --endpoint https://api.openai.com/v1 --default-model gpt-4.1 --auth-type api_key
 <secret-manager read> | kei model-profiles update openai --workspace Main --rotate-key
+
+# An API-key profile that uses a secret already in your credential store: no key
+# is read, nothing is delivered, and no credential-sync runtime is needed.
+kei model-profiles create --workspace Main --workspace-default \
+  --display-name openai --endpoint https://api.openai.com/v1 --default-model gpt-4.1 \
+  --auth-type api_key --secret-ref aws-secrets-manager://us-east-1/acme/openai
+kei model-profiles update openai --workspace Main --secret-ref aws-secrets-manager://us-east-1/acme/openai-v2
 
 kei model-profiles list [--workspace Main] [--json]
 kei model-profiles get openai --workspace Main
@@ -708,14 +718,29 @@ Agent profile assignments are independent of the profile's workspace/org
 `unassign` requires a PROFILE to avoid accidentally removing an ambiguous
 assignment. Agent operations require both `--workspace` and `--agent`.
 
-`kei model-profiles list` displays NAME, ID, MODEL, AUTH, STATUS, DEFAULT,
-and ENDPOINT in a table. Revoked profiles remain visible and are marked in
+`kei model-profiles list` displays NAME, ID, MODEL, AUTH, CREDENTIAL, STATUS,
+DEFAULT, and ENDPOINT in a table. CREDENTIAL is the API's `credential_source`:
+`delivered` (a key sealed and delivered through credential sync), `reference`
+(a `--secret-ref` profile), or `-` (no key). Revoked profiles remain visible and are marked in
 STATUS. Use `--json` to print the API response as JSON.
 
 An API key is never accepted as a flag and is never printed. The CLI seals it
 to the credential-sync keys of the runtimes in the profile's scope (the
 agent's runtimes, or the workspace's for a workspace default) with the same
 KMP1 envelope used for connector secrets; only the sealed copies are sent.
+
+`--secret-ref REF` (create and update, `--auth-type api_key` only) is the
+alternative to credential sync: you write the key into your credential store
+yourself, and Kei stores only the reference. The CLI reads no key (a key piped
+on stdin with `--secret-ref` is an error), seals nothing, and still resolves
+the scope's credential store, which must be active; the reference must belong
+to that store's backend: `aws-secrets-manager://REGION/NAME`,
+`https://VAULT.vault.azure.net/secrets/NAME[/VERSION]`, or
+`projects/PROJECT/secrets/NAME[/versions/VERSION]`. The CLI checks only the
+shape; the API checks the reference against the backend. A reference profile
+is active immediately, and the runtimes that use it need read access to that
+secret. `--secret-ref` cannot be combined with `--rotate-key` or `--auth-type
+none`. It needs a Kei API with HAI-1190.
 
 Create and update validate `--endpoint` locally with the same rule as the
 console and API, before making a request. Invalid endpoints print the specific
