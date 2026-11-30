@@ -43,6 +43,7 @@ type modelProfile struct {
 	Endpoint                      string   `json:"endpoint"`
 	DefaultModel                  string   `json:"default_model"`
 	AuthType                      string   `json:"auth_type"`
+	CredentialSource              string   `json:"credential_source,omitempty"`
 	Status                        string   `json:"status"`
 	Version                       int      `json:"version"`
 	Generation                    int      `json:"generation"`
@@ -51,8 +52,10 @@ type modelProfile struct {
 	UpdatedAt                     string   `json:"updated_at"`
 }
 
-// createModelProfileRequest is the catalog's create body. API keys travel only
-// as KMP1 envelopes sealed to runtime credential-sync keys.
+// createModelProfileRequest is the catalog's create body. An API key travels
+// only as KMP1 envelopes sealed to runtime credential-sync keys (Recipients),
+// or not at all: SecretRef names a secret the customer already wrote to the
+// credential store, and Kei stores only that reference. Exactly one is set.
 type createModelProfileRequest struct {
 	DisplayName                   string            `json:"display_name"`
 	Endpoint                      string            `json:"endpoint"`
@@ -62,6 +65,7 @@ type createModelProfileRequest struct {
 	IsWorkspaceDefault            bool              `json:"is_workspace_default,omitempty"`
 	CredentialStoreInstallationID string            `json:"credential_store_installation_id,omitempty"`
 	Recipients                    []sealedRecipient `json:"recipients,omitempty"`
+	SecretRef                     string            `json:"secret_ref,omitempty"`
 }
 
 // updateModelProfileRequest is the catalog's PUT body: only supplied fields
@@ -72,6 +76,7 @@ type updateModelProfileRequest struct {
 	DefaultModel       *string           `json:"default_model,omitempty"`
 	AuthType           *string           `json:"auth_type,omitempty"`
 	Recipients         []sealedRecipient `json:"recipients,omitempty"`
+	SecretRef          *string           `json:"secret_ref,omitempty"`
 	IsWorkspaceDefault *bool             `json:"is_workspace_default,omitempty"`
 }
 
@@ -113,6 +118,58 @@ func validateModelProfileEndpoint(raw string) error {
 		return fmt.Errorf("%s: scheme %q is not https", modelProfileEndpointRule, u.Scheme)
 	}
 	return nil
+}
+
+// secretRefFormats names the reference forms --secret-ref accepts, one per
+// credential store backend.
+const secretRefFormats = "aws-secrets-manager://REGION/NAME, https://VAULT.vault.azure.net/secrets/NAME[/VERSION], or projects/PROJECT/secrets/NAME[/versions/VERSION]"
+
+// validateSecretRef is a light shape check of --secret-ref: one of the
+// backend forms, no whitespace. The catalog is authoritative: it checks the
+// reference against the resolved credential store's backend. The error never
+// echoes the value, in case a key was pasted by mistake.
+func validateSecretRef(ref string) error {
+	if ref == "" || len(ref) > 1024 || strings.ContainsAny(ref, " \t\r\n") {
+		return fmt.Errorf("--secret-ref must be a secret reference: %s", secretRefFormats)
+	}
+	switch {
+	case strings.HasPrefix(ref, "aws-secrets-manager://"):
+	case strings.HasPrefix(ref, "https://") && strings.Contains(ref, ".vault.azure.net/secrets/"):
+	case strings.HasPrefix(ref, "projects/") && strings.Contains(ref, "/secrets/"):
+	default:
+		return fmt.Errorf("--secret-ref must be a secret reference: %s", secretRefFormats)
+	}
+	return nil
+}
+
+// rejectPipedKey fails when stdin carries data alongside --secret-ref: a
+// reference profile reads no key, so a piped key is a mistake and must not be
+// silently dropped. A terminal is never read.
+func rejectPipedKey(stdin io.Reader) error {
+	if stdin == nil {
+		return nil
+	}
+	if file, ok := stdin.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
+		return nil
+	}
+	line, err := bufio.NewReader(io.LimitReader(stdin, 64<<10)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	if strings.TrimSpace(line) != "" {
+		return errors.New("--secret-ref reads no API key; do not pipe a key on stdin")
+	}
+	return nil
+}
+
+// withSecretRefHint adds the --secret-ref alternative to a credential store
+// error that asks for a credential-sync runtime.
+func withSecretRefHint(err error) error {
+	var notReady *credentialStoreNotReadyError
+	if errors.As(err, &notReady) && notReady.readiness.hasReason(readinessNoSyncRuntime) {
+		return fmt.Errorf("%w; or, without credential sync, write the key to your credential store yourself and pass --secret-ref", err)
+	}
+	return err
 }
 
 var modelProfilesGroup = commandGroup{
@@ -431,13 +488,17 @@ func runModelProfilesList(args []string, stdout, stderr io.Writer, client *http.
 		return 0
 	}
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "NAME\tID\tMODEL\tAUTH\tSTATUS\tDEFAULT\tENDPOINT")
+	fmt.Fprintln(table, "NAME\tID\tMODEL\tAUTH\tCREDENTIAL\tSTATUS\tDEFAULT\tENDPOINT")
 	for _, p := range profiles {
 		defaultProfile := "no"
 		if p.IsWorkspaceDefault {
 			defaultProfile = "yes"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.DisplayName, p.ProfileID, p.DefaultModel, p.AuthType, p.Status, defaultProfile, p.Endpoint)
+		source := p.CredentialSource
+		if source == "" {
+			source = "-"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.DisplayName, p.ProfileID, p.DefaultModel, p.AuthType, source, p.Status, defaultProfile, p.Endpoint)
 	}
 	_ = table.Flush()
 	return 0
@@ -479,8 +540,9 @@ func runModelProfilesCreate(args []string, stdout, stderr io.Writer, stdin io.Re
 	workspace := workspaceFlagHelp(lc.fs, "workspace name; omit for organization-level profiles")
 	displayName := lc.fs.String("display-name", "", "model profile display name")
 	endpoint := lc.fs.String("endpoint", "", "model API endpoint URL (https)")
-	authType := lc.fs.String("auth-type", "", "none or api_key (api_key reads the key from stdin)")
+	authType := lc.fs.String("auth-type", "", "none or api_key (api_key reads the key from stdin unless --secret-ref is given)")
 	defaultModel := lc.fs.String("default-model", "", "default model identifier")
+	secretRef := lc.fs.String("secret-ref", "", "api_key only: reference to a secret already in your credential store; reads no key and needs no credential sync")
 	agentID := lc.fs.String("agent", "", "assign the workspace profile to this agent ID")
 	workspaceDefault := lc.fs.Bool("workspace-default", false, "make this the workspace's default profile")
 	rc, ok := parseLeaf(lc, args)
@@ -512,12 +574,26 @@ func runModelProfilesCreate(args []string, stdout, stderr io.Writer, stdin io.Re
 			return 2
 		}
 	}
-	if *authType == "api_key" && *workspace != "" && *agentID == "" && !*workspaceDefault {
+	if *secretRef != "" {
+		if *authType != "api_key" {
+			fmt.Fprintln(stderr, "--secret-ref requires --auth-type api_key")
+			return 2
+		}
+		if err := validateSecretRef(*secretRef); err != nil {
+			fmt.Fprintf(stderr, "model-profiles create: %v\n", err)
+			return 2
+		}
+		if err := rejectPipedKey(stdin); err != nil {
+			fmt.Fprintf(stderr, "model-profiles create: %v\n", err)
+			return 2
+		}
+	}
+	if *authType == "api_key" && *secretRef == "" && *workspace != "" && *agentID == "" && !*workspaceDefault {
 		fmt.Fprintln(stderr, "an api_key workspace profile needs --agent or --workspace-default so the key has a runtime to go to")
 		return 2
 	}
 	apiKey := ""
-	if *authType == "api_key" {
+	if *authType == "api_key" && *secretRef == "" {
 		var err error
 		if apiKey, err = readAPIKey(stdin, stderr); err != nil {
 			fmt.Fprintf(stderr, "model-profiles create: %v\n", err)
@@ -531,10 +607,12 @@ func runModelProfilesCreate(args []string, stdout, stderr io.Writer, stdin io.Re
 	var storeID string
 	var recipients []sealedRecipient
 	if *authType == "api_key" {
+		// With --secret-ref, apiKey is empty: this only resolves the store
+		// the reference must belong to; nothing is sealed or delivered.
 		var err error
 		storeID, recipients, err = session.sealForProfile(*agentID, apiKey)
 		if err != nil {
-			fmt.Fprintf(stderr, "model-profiles create: %v\n", err)
+			fmt.Fprintf(stderr, "model-profiles create: %v\n", withSecretRefHint(err))
 			return 1
 		}
 	}
@@ -547,6 +625,7 @@ func runModelProfilesCreate(args []string, stdout, stderr io.Writer, stdin io.Re
 		IsWorkspaceDefault:            *workspaceDefault,
 		CredentialStoreInstallationID: storeID,
 		Recipients:                    recipients,
+		SecretRef:                     *secretRef,
 	})
 	return writeProfileResult("create", stdout, stderr, payload, err)
 }
@@ -559,6 +638,7 @@ func runModelProfilesUpdate(args []string, stdout, stderr io.Writer, stdin io.Re
 	authType := lc.fs.String("auth-type", "", "none or api_key (switching to api_key reads the key from stdin)")
 	lc.fs.String("default-model", "", "default model identifier")
 	rotateKey := lc.fs.Bool("rotate-key", false, "read a replacement API key from stdin")
+	lc.fs.String("secret-ref", "", "point the api_key profile at a secret already in your credential store; reads no key and needs no credential sync")
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
 			lc.printUsage(lc.stdout)
@@ -586,6 +666,8 @@ func runModelProfilesUpdate(args []string, stdout, stderr io.Writer, stdin io.Re
 			req.AuthType = &value
 		case "default-model":
 			req.DefaultModel = &value
+		case "secret-ref":
+			req.SecretRef = &value
 		}
 	})
 	if req.AuthType != nil && !validProfileAuthType(*authType) {
@@ -596,9 +678,27 @@ func runModelProfilesUpdate(args []string, stdout, stderr io.Writer, stdin io.Re
 		fmt.Fprintln(stderr, "--rotate-key cannot be combined with --auth-type none")
 		return 2
 	}
-	needsKey := *rotateKey || (req.AuthType != nil && *authType == "api_key")
-	if req.DisplayName == nil && req.Endpoint == nil && req.AuthType == nil && req.DefaultModel == nil && !needsKey {
-		fmt.Fprintln(stderr, "model-profiles update requires at least one of --display-name, --endpoint, --auth-type, --default-model, or --rotate-key")
+	if req.SecretRef != nil {
+		switch {
+		case *rotateKey:
+			fmt.Fprintln(stderr, "--secret-ref cannot be combined with --rotate-key")
+			return 2
+		case req.AuthType != nil && *authType == "none":
+			fmt.Fprintln(stderr, "--secret-ref cannot be combined with --auth-type none")
+			return 2
+		}
+		if err := validateSecretRef(*req.SecretRef); err != nil {
+			fmt.Fprintf(stderr, "model-profiles update: %v\n", err)
+			return 2
+		}
+		if err := rejectPipedKey(stdin); err != nil {
+			fmt.Fprintf(stderr, "model-profiles update: %v\n", err)
+			return 2
+		}
+	}
+	needsKey := *rotateKey || (req.AuthType != nil && *authType == "api_key" && req.SecretRef == nil)
+	if req.DisplayName == nil && req.Endpoint == nil && req.AuthType == nil && req.DefaultModel == nil && req.SecretRef == nil && !needsKey {
+		fmt.Fprintln(stderr, "model-profiles update requires at least one of --display-name, --endpoint, --auth-type, --default-model, --rotate-key, or --secret-ref")
 		return 2
 	}
 	if req.Endpoint != nil {
@@ -643,6 +743,14 @@ func runModelProfilesUpdate(args []string, stdout, stderr io.Writer, stdin io.Re
 			}
 		}
 		if _, req.Recipients, err = session.sealForProfile(agentID, apiKey); err != nil {
+			fmt.Fprintf(stderr, "model-profiles update: %v\n", withSecretRefHint(err))
+			return 1
+		}
+	}
+	if req.SecretRef != nil {
+		// Fail early when the scope has no credential store for the
+		// reference; the catalog checks the reference against its backend.
+		if _, _, err := session.sealForProfile("", ""); err != nil {
 			fmt.Fprintf(stderr, "model-profiles update: %v\n", err)
 			return 1
 		}
