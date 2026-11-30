@@ -663,9 +663,9 @@ check the same readiness first and print the same message, for example
 the next step is the exact `kei credential-store put ...` command; the CLI
 never creates a store on its own. A connector that names an external secret
 with `--credential-ref` needs an active store but no credential-sync runtime.
-So does an API-key model profile created or updated with `--secret-ref`; when
-a model profile fails with `no_sync_runtime`, the message names `--secret-ref`
-as the alternative.
+So does an API-key model profile created or updated with `--secret-name`;
+when a model profile fails with `no_sync_runtime`, the message names
+`--secret-name` as the alternative.
 
 ```sh
 # Create the credential store (or replace its configuration), then change one field.
@@ -687,12 +687,13 @@ kei model-profiles create --workspace Main --display-name local --endpoint https
   --display-name openai --endpoint https://api.openai.com/v1 --default-model gpt-4.1 --auth-type api_key
 <secret-manager read> | kei model-profiles update openai --workspace Main --rotate-key
 
-# An API-key profile that uses a secret already in your credential store: no key
-# is read, nothing is delivered, and no credential-sync runtime is needed.
+# An API-key profile that uses a secret already in the configured credential
+# store: no key is read, nothing is delivered, and no credential-sync runtime is
+# needed. Pass the secret's name; Kei composes the reference from the store.
 kei model-profiles create --workspace Main --workspace-default \
   --display-name openai --endpoint https://api.openai.com/v1 --default-model gpt-4.1 \
-  --auth-type api_key --secret-ref aws-secrets-manager://us-east-1/acme/openai
-kei model-profiles update openai --workspace Main --secret-ref aws-secrets-manager://us-east-1/acme/openai-v2
+  --auth-type api_key --secret-name openai-prod
+kei model-profiles update openai --workspace Main --secret-name openai-prod-v2
 
 kei model-profiles list [--workspace Main] [--json]
 kei model-profiles get openai --workspace Main
@@ -717,9 +718,12 @@ Agent profile assignments are independent of the profile's workspace/org
 assignment. Agent operations require both `--workspace` and `--agent`.
 
 `kei model-profiles list` displays NAME, ID, MODEL, AUTH, CREDENTIAL, STATUS,
-DEFAULT, and ENDPOINT in a table. CREDENTIAL is the API's `credential_source`:
-`delivered` (a key sealed and delivered through credential sync), `reference`
-(a `--secret-ref` profile), or `-` (no key). Revoked profiles remain visible and are marked in
+DEFAULT, ENDPOINT, and SECRET in a table. CREDENTIAL is the API's
+`credential_source`: `delivered` (a key sealed and delivered through credential
+sync), `reference` (a `--secret-name` profile), or `-` (no key). SECRET is the
+composed `secret_ref` of a reference profile, and `-` otherwise; `get` and
+`--json` print the full response, including `secret_name`, `secret_version`
+and `secret_ref`. Revoked profiles remain visible and are marked in
 STATUS. Use `--json` to print the API response as JSON.
 
 An API key is never accepted as a flag and is never printed. The CLI seals it
@@ -727,18 +731,28 @@ to the credential-sync keys of the runtimes in the profile's scope (the
 agent's runtimes, or the workspace's for a workspace default) with the same
 KMP1 envelope used for connector secrets; only the sealed copies are sent.
 
-`--secret-ref REF` (create and update, `--auth-type api_key` only) is the
-alternative to credential sync: you write the key into your credential store
-yourself, and Kei stores only the reference. The CLI reads no key (a key piped
-on stdin with `--secret-ref` is an error), seals nothing, and still resolves
-the scope's credential store, which must be active; the reference must belong
-to that store's backend: `aws-secrets-manager://REGION/NAME`,
-`https://VAULT.vault.azure.net/secrets/NAME[/VERSION]`, or
-`projects/PROJECT/secrets/NAME[/versions/VERSION]`. The CLI checks only the
-shape; the API checks the reference against the backend. A reference profile
-is active immediately, and the runtimes that use it need read access to that
-secret. `--secret-ref` cannot be combined with `--rotate-key` or `--auth-type
-none`. It needs a Kei API with HAI-1190.
+`--secret-name NAME [--secret-version VERSION]` (create and update,
+`--auth-type api_key` only) is the alternative to credential sync: you write
+the key into a configured credential store yourself (the organization's store,
+or the workspace's override), and Kei stores only the reference. The API
+composes the reference from that store's vault, region or project and never
+adds its `secret_name_prefix`; a secret in another vault needs that vault
+configured as the workspace's override store
+(`kei credential-store put --workspace WS ...`). `--secret-version` pins an
+Azure Key Vault version (32 hex characters) or a GCP Secret Manager version
+number; AWS Secrets Manager takes none. On update, the name and version
+replace the reference together, so leaving out `--secret-version` clears a
+pinned version.
+
+The CLI reads no key (a key piped on stdin with `--secret-name` is an error;
+stdin is never read from a terminal or device, and an open pipe with no data
+is not waited on), seals nothing, and still resolves the scope's credential
+store, which must be active. It checks only the name's shape (Azure: 1-127 of
+`0-9A-Za-z-`; AWS: 1-512 of `A-Za-z0-9/_+=.@-`; GCP: 1-255 of `A-Za-z0-9_-`);
+the API checks it against the store's backend. A reference profile is active
+immediately, and the runtimes that use it need read access to that secret.
+`--secret-name` cannot be combined with `--rotate-key` or `--auth-type none`.
+It needs a Kei API with HAI-1190.
 
 Create and update validate `--endpoint` locally with the same rule as the
 console and API, before making a request. Invalid endpoints print the specific
