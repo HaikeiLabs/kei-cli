@@ -146,10 +146,42 @@ const secretNameRule = "--secret-name must be a secret name in the credential st
 
 const secretVersionRule = "--secret-version must be an Azure Key Vault version (32 hex characters) or a GCP Secret Manager version number; AWS Secrets Manager takes none"
 
+const secretNameMaterial = "--secret-name looks like an API key, not a secret name; pass the name of the secret that holds the key in your credential store"
+
+// knownKeyPrefixes are unambiguous provider key fingerprints, kept in step
+// with kei-policy-catalog's pkg/creds reference check. A --secret-name that
+// starts with one is a pasted key, not a name. "sk-" covers OpenAI
+// (sk-, sk-proj-) and Anthropic (sk-ant-) keys.
+var knownKeyPrefixes = []string{
+	"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_",
+	"xoxb-", "xoxp-", "xoxa-", "xapp-",
+	"sk_live_", "sk_test_", "pk_live_", "pk_test_", "sk-",
+	"AKIA", "ASIA", "AIza",
+	"kh_live_",
+	"-----BEGIN",
+}
+
+// jwtShape matches a compact JWT (three base64url segments, "eyJ" header).
+var jwtShape = regexp.MustCompile(`^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`)
+
+// looksLikeSecretMaterial reports whether value has the shape of a provider
+// API key or token rather than a secret name.
+func looksLikeSecretMaterial(value string) bool {
+	for _, prefix := range knownKeyPrefixes {
+		if strings.HasPrefix(value, prefix) {
+			return true
+		}
+	}
+	return jwtShape.MatchString(value)
+}
+
 // validateSecretName is a light shape check of --secret-name and
 // --secret-version. The errors never echo the value, in case a key was pasted
 // by mistake.
 func validateSecretName(name, version string) error {
+	if looksLikeSecretMaterial(name) {
+		return errors.New(secretNameMaterial)
+	}
 	if !secretNameAzure.MatchString(name) && !secretNameAWS.MatchString(name) && !secretNameGCP.MatchString(name) {
 		return errors.New(secretNameRule)
 	}

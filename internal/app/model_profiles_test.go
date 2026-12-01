@@ -466,6 +466,8 @@ func TestModelProfilesSecretNameValidation(t *testing.T) {
 		{"update version alone", []string{"update", testProfileID, "--secret-version", "3"}, "", "--secret-version requires --secret-name"},
 		{"update piped key", []string{"update", testProfileID, "--secret-name", testSecretName}, testAPIKey, "do not pipe a key"},
 		{"update bad name", []string{"update", testProfileID, "--secret-name", "has space"}, "", "--secret-name must be"},
+		{"create key as name", with("--auth-type", "api_key", "--secret-name", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123"), "", "looks like an API key"},
+		{"update key as name", []string{"update", testProfileID, "--secret-name", "sk-proj-abcdefghijklmnopqrstuvwxyz0123"}, "", "looks like an API key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -477,7 +479,7 @@ func TestModelProfilesSecretNameValidation(t *testing.T) {
 			if fake.count() != 0 || !strings.Contains(stderr.String(), tc.want) {
 				t.Fatalf("requests=%d stderr=%q, want %q", fake.count(), stderr.String(), tc.want)
 			}
-			if strings.Contains(stderr.String(), testAPIKey) || strings.Contains(stderr.String(), "has space") {
+			if strings.Contains(stderr.String(), testAPIKey) || strings.Contains(stderr.String(), "has space") || strings.Contains(stderr.String(), "abcdefghij") {
 				t.Fatalf("stderr echoed a value: %q", stderr.String())
 			}
 		})
@@ -506,6 +508,39 @@ func TestValidateSecretName(t *testing.T) {
 	} {
 		if err := validateSecretName(tc.name, tc.version); err == nil {
 			t.Errorf("validateSecretName(%q, %q) = nil, want error", tc.name, tc.version)
+		}
+	}
+}
+
+// TestValidateSecretNameRejectsKeys checks that a pasted provider key is
+// refused as a --secret-name, even where its characters fit a store's name
+// rule, and that the error never echoes it.
+func TestValidateSecretNameRejectsKeys(t *testing.T) {
+	for _, key := range []string{
+		"sk-abcdefghijklmnopqrstuvwxyz0123456789",
+		"sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+		"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789",
+		"sk_live_abcdefghijklmnop",
+		"ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+		"github_pat_abcdefghijklmnop",
+		"xoxb-123-456-abcdef",
+		"AKIAABCDEFGHIJKLMNOP",
+		"AIzaSyabcdefghijklmnopqrstuvwxyz",
+		"kh_live_abcdefghijklmnop",
+		"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abcdefghijklmnop",
+	} {
+		err := validateSecretName(key, "")
+		if err == nil {
+			t.Errorf("validateSecretName accepted a key-shaped name %q", key)
+			continue
+		}
+		if !strings.Contains(err.Error(), "looks like an API key") || strings.Contains(err.Error(), key) {
+			t.Errorf("validateSecretName(%q) = %q", key, err)
+		}
+	}
+	for _, name := range []string{"openai-sk", "skeleton", "ask-openai", "anthropic-prod"} {
+		if err := validateSecretName(name, ""); err != nil {
+			t.Errorf("validateSecretName(%q) = %v", name, err)
 		}
 	}
 }
