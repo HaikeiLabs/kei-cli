@@ -542,12 +542,26 @@ kei policy create --workspace Main --group Engineering --deny 'path:*.env'
 kei policy create --workspace Main --group db-readers --allow tool:mysql_query --connector mysql-seed
 kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector
 kei policy test --workspace Main --as group:Engineering 'path:*.env'
+kei policy test --workspace Main --as user:USER_ID --connector linear --capability create_issue \
+  --resource-id issue-123 'tool:create_issue'
+kei policy test --workspace Main --as user:USER_ID \
+  --tool-args '{"title":"Fix login"}' 'tool:linear_create_issue'
 kei policy delete deny-env --workspace Main --yes        # ID or name
 kei policy migration-report --workspace Main               # read-only dry run (ADR-038)
 
 # An agent gets access through group membership (kei policy create --group), not a per-policy scope.
 # --agent-id is deprecated and ignored.
 ```
+
+`kei policy test` answers what the runtime decides for a call: `--as` takes a
+real subject (`user:ID`, `sp:ID`, `agent:ID`, `group:ID`, `autogroup:member`,
+`autogroup:admin`), and a `tool:` target can carry the context of the call:
+`--agent` names the agent the harness would run the tool on, `--connector`
+(ID or name) and `--capability` describe a harness tool target, `--resource-id`
+the exact resource it touches, and `--tool-args` a JSON object of tool
+arguments for a connector tool. Flags that do not apply to the target are
+rejected. With a catalog that supports call context, tool decisions and reason
+codes come from the runtime's policy engine for the supplied context.
 
 Kei releases a connector credential only to a permit that names that
 connector. A tool permit (`--allow tool:NAME`) takes `--connector ID|NAME`.

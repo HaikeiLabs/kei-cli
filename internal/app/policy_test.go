@@ -333,6 +333,140 @@ func TestPolicyTestNoReasonOrHint(t *testing.T) {
 	_ = fake
 }
 
+// --- Test with call context ---
+
+func TestPolicyTestCallContextFlags(t *testing.T) {
+	const connectorsJSON = `[` +
+		`{"id":"` + testConnectorID + `","name":"linear","display_name":"Linear","slug":"linear","provider":"linear","status":"active"},` +
+		`{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","name":"other","provider":"http_api","status":"active"}` +
+		`]`
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		if r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors" {
+			_, _ = w.Write([]byte(connectorsJSON))
+			return
+		}
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"","reason_code":"no_grant_matched","hint":"No access grant covers this call."}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "user:alice",
+		"--agent", "55555555-5555-5555-5555-555555555555",
+		"--connector", "linear",
+		"--capability", "create_issue",
+		"--resource-id", "issue-123",
+		"--tool-args", `{"title":"Fix login"}`,
+		"tool:create_issue")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if fake.count() != 2 {
+		t.Fatalf("console requests = %d, want 2 (connector lookup + policies:test)", fake.count())
+	}
+	testReq := fake.requests[1]
+	if testReq.Path != "/api/v1/organizations/org-1/workspaces/"+testWorkspaceID+"/policies:test" {
+		t.Fatalf("path = %s", testReq.Path)
+	}
+	if testReq.Body["as"] != "user:alice" || testReq.Body["target"] != "tool:create_issue" {
+		t.Errorf("body as/target = %v %v", testReq.Body["as"], testReq.Body["target"])
+	}
+	if testReq.Body["agent"] != "55555555-5555-5555-5555-555555555555" {
+		t.Errorf("body agent = %v", testReq.Body["agent"])
+	}
+	if testReq.Body["connector"] != testConnectorID {
+		t.Errorf("body connector = %v, want the resolved connector ID %s", testReq.Body["connector"], testConnectorID)
+	}
+	if testReq.Body["capability"] != "create_issue" {
+		t.Errorf("body capability = %v", testReq.Body["capability"])
+	}
+	if testReq.Body["resource_id"] != "issue-123" {
+		t.Errorf("body resource_id = %v", testReq.Body["resource_id"])
+	}
+	args, ok := testReq.Body["tool_args"].(map[string]any)
+	if !ok || args["title"] != "Fix login" {
+		t.Errorf("body tool_args = %v", testReq.Body["tool_args"])
+	}
+	if !strings.Contains(stdout, "no_grant_matched") {
+		t.Errorf("stdout missing reason code:\n%s", stdout)
+	}
+}
+
+func TestPolicyTestConnectorByIDAndName(t *testing.T) {
+	const connectorsJSON = `[` +
+		`{"id":"` + testConnectorID + `","name":"linear","display_name":"Linear","slug":"linear","provider":"linear","status":"active"}` +
+		`]`
+	for _, tc := range []struct {
+		requested string
+		want      string
+	}{
+		{testConnectorID, testConnectorID},
+		{"linear", testConnectorID},
+		{"Linear", testConnectorID},
+	} {
+		fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+			if r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors" {
+				_, _ = w.Write([]byte(connectorsJSON))
+				return
+			}
+			_, _ = w.Write([]byte(`{"decision":"permit","decided_by":"` + testPolicyID + `"}`))
+		})
+		code, _, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+			"--as", "user:alice", "--connector", tc.requested, "tool:create_issue")
+		if code != 0 {
+			t.Fatalf("%q: exit = %d stderr=%s", tc.requested, code, stderr)
+		}
+		if got := fake.requests[1].Body["connector"]; got != tc.want {
+			t.Errorf("%q: body connector = %v, want %s", tc.requested, got, tc.want)
+		}
+	}
+}
+
+func TestPolicyTestConnectorNotFound(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		if r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors" {
+			_, _ = w.Write([]byte(`[]`))
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.Path)
+		_, _ = w.Write([]byte(`{"decision":"permit"}`))
+	})
+	code, _, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "user:alice", "--connector", "missing", "tool:create_issue")
+	if code != 1 || !strings.Contains(stderr, "not found in this workspace") {
+		t.Fatalf("exit = %d stderr=%q", code, stderr)
+	}
+	if fake.count() != 1 {
+		t.Fatalf("console requests = %d, want only the connector lookup", fake.count())
+	}
+}
+
+func TestPolicyTestToolArgsInvalidJSON(t *testing.T) {
+	fake, server, store := newFakeConsole(t, failOnRequest(t))
+	code, _, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "user:alice", "--tool-args", "{not-json", "tool:create_issue")
+	if code != 2 || !strings.Contains(stderr, "--tool-args must be a JSON object") || fake.count() != 0 {
+		t.Fatalf("exit = %d stderr=%q requests=%d", code, stderr, fake.count())
+	}
+}
+
+func TestPolicyTestOmitsOptionalFields(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"permit","decided_by":"` + testPolicyID + `"}`))
+	})
+	code, _, _ := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "group:Engineering", "shell:git")
+	if code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if fake.count() != 1 {
+		t.Fatalf("console requests = %d, want 1 (no connector lookup without --connector)", fake.count())
+	}
+	body := fake.only(t).Body
+	for _, key := range []string{"agent", "connector", "capability", "resource_id", "tool_args"} {
+		if _, present := body[key]; present {
+			t.Errorf("body carries %q when the flag was not passed", key)
+		}
+	}
+}
+
 // --- Migration report ---
 
 func TestPolicyMigrationReport(t *testing.T) {
