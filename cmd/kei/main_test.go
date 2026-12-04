@@ -214,8 +214,9 @@ func TestProxyBundleFetchScriptContract(t *testing.T) {
 }
 
 // TestKeiProxyPinMeetsMinimum guards the bundled kei-proxy floor: kei upgrade
-// installs the pinned proxy, and policies need operation-id grants (0.11+)
-// and platform connector config (0.12.2).
+// installs the pinned proxy, and policies need operation-id grants (0.11+),
+// platform connector config (0.12.2), and model config that returns a secret
+// reference (0.13.0), which kei model-profiles --secret-name composes.
 func TestKeiProxyPinMeetsMinimum(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(findRepoRoot(t), "KEI_PROXY_VERSION"))
 	if err != nil {
@@ -226,11 +227,11 @@ func TestKeiProxyPinMeetsMinimum(t *testing.T) {
 	if n, err := fmt.Sscanf(pin, "v%d.%d.%d", &got[0], &got[1], &got[2]); n != 3 || err != nil {
 		t.Fatalf("KEI_PROXY_VERSION %q is not vX.Y.Z: %v", pin, err)
 	}
-	minimum := [3]int{0, 12, 2}
+	minimum := [3]int{0, 13, 0}
 	for i := range got {
 		if got[i] != minimum[i] {
 			if got[i] < minimum[i] {
-				t.Fatalf("KEI_PROXY_VERSION %s is below the bundled minimum v0.12.2", pin)
+				t.Fatalf("KEI_PROXY_VERSION %s is below the bundled minimum v0.13.0", pin)
 			}
 			return
 		}
