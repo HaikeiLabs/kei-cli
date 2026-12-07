@@ -230,6 +230,46 @@ func TestConnectorCreate_CredentialRefRequiresStore(t *testing.T) {
 	}
 }
 
+// An OAuth connector's tokens are held by Kei's OAuth bridge, never the
+// customer's store, so creating one neither needs nor checks a store.
+func TestConnectorCreate_OAuthNeedsNoStore(t *testing.T) {
+	for _, model := range []string{"per_user", "shared"} {
+		t.Run(model, func(t *testing.T) {
+			fake, server, store := newFakeConsole(t, createdResponse)
+			fake.readiness = noStoreReadinessJSON
+			code, _, stderr := runConnectorsWithoutDefaultAccess(t, server, store, "", "create", "--workspace", "Main", "--provider", "gmail", "--name", "team-mail", "--account-model", model)
+			if code != 0 {
+				t.Fatalf("exit = %d stderr=%q", code, stderr)
+			}
+			if len(fake.readinessRequests) != 0 {
+				t.Fatalf("readiness requests = %#v, want none", fake.readinessRequests)
+			}
+			req := fake.only(t)
+			if req.Method != http.MethodPost || req.Path != "/api/v1/data-connectors" {
+				t.Fatalf("request = %s %s, want the connector create", req.Method, req.Path)
+			}
+			ref, _ := req.Body["credential_ref"].(string)
+			if req.Body["credential_source"] != "oauth" || req.Body["account_model"] != model || !strings.HasPrefix(ref, "kei/oauth/gmail/") {
+				t.Fatalf("body = %v", req.Body)
+			}
+		})
+	}
+}
+
+// The credential source decides, not the reference's text: a user-supplied
+// reference that looks like an OAuth one still needs the store.
+func TestConnectorCreate_OAuthLookingCredentialRefRequiresStore(t *testing.T) {
+	fake, server, store := newFakeConsole(t, failOnRequest(t))
+	fake.readiness = noStoreReadinessJSON
+	code, _, stderr := runConnectorsWithoutDefaultAccess(t, server, store, "", "create", "--workspace", "Main", "--provider", "tito", "--name", "events", "--set", "account_slug=acme", "--credential-ref", "kei/oauth/tito/api-token")
+	if code != 1 || !strings.Contains(stderr, "credential store not ready (no_store)") || !strings.Contains(stderr, "Nothing was created") {
+		t.Fatalf("exit = %d stderr=%q", code, stderr)
+	}
+	if len(fake.readinessRequests) != 1 || fake.count() != 0 {
+		t.Fatalf("readiness requests = %d, other requests = %d; want 1 and 0", len(fake.readinessRequests), fake.count())
+	}
+}
+
 func TestCredentialStoreUsageListsStatus(t *testing.T) {
 	var stdout bytes.Buffer
 	PrintUsage(&stdout)
