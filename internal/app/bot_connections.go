@@ -114,7 +114,8 @@ func askOwnerConnections(stdin io.Reader, stderr io.Writer, label string) bool {
 	fmt.Fprintf(stderr, `
 This lets the agent on the bot %s use YOUR connected accounts
 (for example your email) in that workspace.
-Anyone who has its credential can use them too.
+Only turn this on if you are the only person who uses this agent: everyone who
+uses it, or has its credential, can use your accounts too.
 Rotating the credential turns it off again.
 Allow this? [y/N] `, label)
 	answer, err := readLine(stdin)

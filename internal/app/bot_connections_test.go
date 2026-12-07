@@ -143,7 +143,7 @@ func TestBotConnections(t *testing.T) {
 	const label = `"claude_code@laptop" in workspace "Main"`
 	forbidden := func(f *fakeBots) { f.writeStatus = http.StatusForbidden }
 	for name, tc := range map[string]botConnectionsCase{
-		"this machine, yes":         {args: "enable", answer: "y\n", write: enableCall, out: []string{label, "can now use your connected accounts", "kei bot connections disable"}, err: []string{label, "Anyone who has its credential"}, not: []string{botA}},
+		"this machine, yes":         {args: "enable", answer: "y\n", write: enableCall, out: []string{label, "can now use your connected accounts", "kei bot connections disable"}, err: []string{label, "the only person who uses this agent"}, not: []string{botA}},
 		"this machine, the word":    {args: "enable", answer: "YES\n", write: enableCall, out: []string{label}},
 		"by name, yes":              {args: "enable claude_code@laptop", answer: "y\n", noSetup: true, write: enableCall, out: []string{label}, err: []string{label}, not: []string{botA}},
 		"name on the second page":   {args: "enable codex@desk", answer: "y\n", write: strings.Replace(enableCall, botA, botB, 1), out: []string{`"codex@desk" in workspace "Lab"`}},
@@ -273,7 +273,7 @@ func TestConnectAsksAboutOwnerConnections(t *testing.T) {
 		botConnectionsCase
 		rerun bool
 	}{
-		"yes":                     {botConnectionsCase: botConnectionsCase{answer: "y\ny\n", write: enableCall, out: []string{"can now use your connected accounts", "kei bot connections disable"}, err: []string{"Anyone who has its credential", `"claude_code@laptop" in workspace "Main"`}}},
+		"yes":                     {botConnectionsCase: botConnectionsCase{answer: "y\ny\n", write: enableCall, out: []string{"can now use your connected accounts", "kei bot connections disable"}, err: []string{"the only person who uses this agent", `"claude_code@laptop" in workspace "Main"`}}},
 		"no":                      {botConnectionsCase: botConnectionsCase{answer: "y\nn\n", out: []string{later}}},
 		"Enter":                   {botConnectionsCase: botConnectionsCase{answer: "y\n\n", out: []string{later}}},
 		"end of input":            {botConnectionsCase: botConnectionsCase{answer: "y\n", out: []string{later}}},

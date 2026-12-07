@@ -321,7 +321,8 @@ kei bot connections disable [NAME]
 ```
 
 While it is on, the bot can use your connected accounts in its workspace, and so
-can anyone who has its credential. It is off for every new credential, and
+can anyone who has its credential. Only turn it on for an agent that only
+you use. It is off for every new credential, and
 rotating the credential turns it off. Only the bot's owner, who created or last
 rotated its credential, can turn it on. That needs an answer in a terminal:
 `--yes` never allows it. The owner or an admin can turn it off.
