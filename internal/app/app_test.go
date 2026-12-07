@@ -648,7 +648,7 @@ func TestBotStatusNotFound(t *testing.T) {
 func TestBotDeleteRequiresExplicitConfirmation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	store := &memoryCredentialStore{token: testCLIToken}
-	if code := runBotDeleteCommand([]string{"--installation", "12345678-1234-1234-1234-123456789012"}, &stdout, &stderr, http.DefaultClient, store); code != 2 {
+	if code := runBotDeleteCommand([]string{"12345678-1234-1234-1234-123456789012"}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 2 {
 		t.Fatalf("delete command exit = %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "--yes") {
@@ -656,7 +656,7 @@ func TestBotDeleteRequiresExplicitConfirmation(t *testing.T) {
 	}
 }
 
-func TestBotDeleteRevokesInstallation(t *testing.T) {
+func TestBotDeleteDeletesInstallation(t *testing.T) {
 	installationID := "12345678-1234-1234-1234-123456789012"
 	store := &memoryCredentialStore{token: testCLIToken}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -672,11 +672,60 @@ func TestBotDeleteRevokesInstallation(t *testing.T) {
 	t.Setenv("KEI_WEB_URL", server.URL)
 	store.server = server.URL
 	var stdout, stderr bytes.Buffer
-	if code := runBotDeleteCommand([]string{"--installation", installationID, "--yes"}, &stdout, &stderr, server.Client(), store); code != 0 {
+	if code := runBotDeleteCommand([]string{installationID, "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
 		t.Fatalf("delete command exit = %d, stderr=%s", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "revoked its credential") {
+	if !strings.Contains(stdout.String(), "Deleted runtime installation "+installationID) {
 		t.Fatalf("delete output = %q", stdout.String())
+	}
+}
+
+func TestBotDeletePrints409MessagePlainly(t *testing.T) {
+	installationID := "12345678-1234-1234-1234-123456789012"
+	store := &memoryCredentialStore{token: testCLIToken}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/organizations/org-1/runtime-installations/"+installationID || r.Method != http.MethodDelete {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":409,"status":"FAILED_PRECONDITION","message":"runtime installation still has an active credential; revoke it before deleting"}}`))
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store.server = server.URL
+	var stdout, stderr bytes.Buffer
+	if code := runBotDeleteCommand([]string{installationID, "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("delete command exit = %d, want 1, stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "runtime installation still has an active credential; revoke it before deleting") {
+		t.Fatalf("409 message not printed plainly: %q", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "409") {
+		t.Fatalf("409 status not shown: %q", stderr.String())
+	}
+}
+
+func TestBotDeleteJSONOutputPrintsAPIResponse(t *testing.T) {
+	installationID := "12345678-1234-1234-1234-123456789012"
+	store := &memoryCredentialStore{token: testCLIToken}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/organizations/org-1/runtime-installations/"+installationID || r.Method != http.MethodDelete {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		_, _ = w.Write([]byte(`{"status":"deleted"}`))
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store.server = server.URL
+	var stdout, stderr bytes.Buffer
+	if code := runBotDeleteCommand([]string{installationID, "--yes", "--json"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("delete command exit = %d, stderr=%s", code, stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != `{"status":"deleted"}` {
+		t.Fatalf("--json output = %q", stdout.String())
+	}
+	if strings.Contains(stderr.String(), "Deleted runtime installation") {
+		t.Fatalf("--json printed the human message: %q", stderr.String())
 	}
 }
 
