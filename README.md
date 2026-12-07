@@ -296,6 +296,7 @@ The command prints the installation ID. Use that ID to inspect the installation
 or manage its agent assignments:
 
 ```sh
+kei bot status
 kei bot status --installation INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
 kei bot delete --installation INSTALLATION_ID --yes
@@ -303,15 +304,28 @@ kei bot agents list --installation INSTALLATION_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
-kei bot connections enable --installation INSTALLATION_ID
-kei bot connections disable --installation INSTALLATION_ID
 ```
 
-`kei bot connections enable` lets a `cli` installation use your own connected
-accounts in its workspace. Anyone who has its credential can use them too. It is
-off for every new credential, and rotating the credential turns it off. Only the installation's owner, who created
-or last rotated its credential, can turn it on. The command asks for an answer
-in a terminal and has no `--yes`. The owner or an admin can turn it off.
+`kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
+`--installation`. Without either it shows the bot this machine is set up with.
+
+### Let a bot use your own connected accounts
+
+`kei connect` asks this after the setup, for the bot it set up. To change it
+later:
+
+```sh
+kei bot connections enable            # the bot this machine is set up with
+kei bot connections enable NAME       # another cli bot, by name
+kei bot connections disable [NAME]
+```
+
+While it is on, the bot can use your connected accounts in its workspace, and so
+can anyone who has its credential. It is off for every new credential, and
+rotating the credential turns it off. Only the bot's owner, who created or last
+rotated its credential, can turn it on. That needs an answer in a terminal:
+`--yes` never allows it. The owner or an admin can turn it off.
+If two bots have the same name, choose one with `--installation ID`.
 `kei bot status` shows the setting as `owner_connections`. An owner with a linked
 chat account is not affected by it.
 

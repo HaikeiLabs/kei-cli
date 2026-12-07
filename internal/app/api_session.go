@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -10,10 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
-
-	"golang.org/x/term"
 )
 
 // apiSession is a logged-in CLI call against the default Kei host (keiWebURL).
@@ -85,17 +81,20 @@ func (s *apiSession) do(method, path string, query url.Values, body any) (int, [
 // terminal and --yes is absent, it prints the action to stderr and returns
 // false (the write is skipped), so scripts must pass --yes.
 func confirmWrite(stdin io.Reader, stderr io.Writer, yes bool, action string) bool {
+	return confirmAction(stdin, stderr, yes, isTerminalReader(stdin), action)
+}
+
+func confirmAction(stdin io.Reader, stderr io.Writer, yes, interactive bool, action string) bool {
 	if yes {
 		return true
 	}
 	fmt.Fprintln(stderr, action)
-	if file, ok := stdin.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
-		fmt.Fprint(stderr, "Continue? [y/N] ")
-		response, _ := bufio.NewReader(stdin).ReadString('\n')
-		response = strings.TrimSpace(response)
-		return strings.EqualFold(response, "y") || strings.EqualFold(response, "yes")
+	if !interactive {
+		return false
 	}
-	return false
+	fmt.Fprint(stderr, "Continue? [y/N] ")
+	response, _ := readLine(stdin)
+	return isYes(response)
 }
 
 // parsePositionals extracts exactly n positional arguments from args (which may
