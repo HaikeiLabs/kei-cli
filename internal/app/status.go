@@ -9,21 +9,22 @@ import (
 	"net/http"
 	"net/url"
 	"time"
-
-	"github.com/google/uuid"
 )
 
 type runtimeInstallationStatus struct {
-	ID              string              `json:"id"`
-	Platform        string              `json:"platform,omitempty"`
-	DisplayName     string              `json:"display_name,omitempty"`
-	WorkspaceID     string              `json:"workspace_id,omitempty"`
-	Status          string              `json:"status"`
-	BindingStatus   string              `json:"binding_status"`
-	Deployment      map[string]any      `json:"deployment,omitempty"`
-	RuntimeVersion  *string             `json:"runtime_version,omitempty"`
-	LastHeartbeatAt *time.Time          `json:"last_heartbeat_at,omitempty"`
-	PolicyBundle    *policyBundleHealth `json:"policy_bundle"`
+	ID              string         `json:"id"`
+	Platform        string         `json:"platform,omitempty"`
+	DisplayName     string         `json:"display_name,omitempty"`
+	WorkspaceID     string         `json:"workspace_id,omitempty"`
+	Status          string         `json:"status"`
+	BindingStatus   string         `json:"binding_status"`
+	Deployment      map[string]any `json:"deployment,omitempty"`
+	RuntimeVersion  *string        `json:"runtime_version,omitempty"`
+	LastHeartbeatAt *time.Time     `json:"last_heartbeat_at,omitempty"`
+	// OwnerConnections is absent for chat bots, without a credential, and from
+	// older servers.
+	OwnerConnections *ownerConnections   `json:"owner_connections,omitempty"`
+	PolicyBundle     *policyBundleHealth `json:"policy_bundle"`
 }
 
 // policyBundleHealth is the approved read-only projection from the shared T51
@@ -45,39 +46,20 @@ type policyBundleHealth struct {
 // runBotStatusCommand prints installation state and safe deployment metadata.
 // The runtime credential is never returned by the status endpoint.
 func runBotStatusCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("bot", "status", "Show bot status", stdout, stderr)
-	installationID := lc.fs.String("installation", "", "Kei installation ID")
-	rc, ok := parseLeaf(lc, args)
+	lc := newCommandFlags("bot", "status", "Show bot status: NAME, or the bot this machine is set up with", stdout, stderr).WithArgs("[NAME]")
+	sel, code, ok := parseBotSelector(lc, args)
 	if !ok {
-		return rc
+		return code
 	}
-	if lc.fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "bot status accepts no positional arguments")
-		return 2
-	}
-	if !requireFlags(lc.fs, stderr, "installation") {
-		return 2
-	}
-	if _, err := uuid.Parse(*installationID); err != nil {
-		fmt.Fprintln(stderr, "bot status: --installation must be a UUID")
-		return 2
-	}
-	baseURL, err := normalizedKeiWebURL(keiWebURL())
-	if err != nil {
-		fmt.Fprintf(stderr, "bot status: %v\n", err)
-		return 2
-	}
-	cliToken, err := store.Load(baseURL)
-	if err != nil {
-		fmt.Fprintln(stderr, "bot status: not logged in; run kei login first")
+	session, ok := openAPISession("bot status", stderr, client, store)
+	if !ok {
 		return 1
 	}
-	orgID, err := organizationIDFromCLIToken(cliToken)
-	if err != nil {
-		fmt.Fprintf(stderr, "bot status: %v\n", err)
-		return 1
+	id, code, ok := sel.find("bot status", session, stderr)
+	if !ok {
+		return code
 	}
-	status, err := getRuntimeInstallationStatus(context.Background(), client, baseURL, cliToken, orgID, *installationID)
+	status, err := getRuntimeInstallationStatus(context.Background(), client, session.baseURL, session.token, session.orgID, id)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot status: %v\n", err)
 		return 1

@@ -10,9 +10,12 @@ import (
 // missing-required-flag behaviour.
 //
 // Skip (c) — missing-required-flag — for any command that would hit the
-// network first.  Among STEP-1 commands only bot status has a required flag
-// (--installation); its check fires before any network call.
+// network first. None of the STEP-1 commands has a required flag.
 func TestLeafHelpMiscCommands(t *testing.T) {
+	// These run the real commands: keep them away from this machine's own setup
+	// and login, and from the network.
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KEI_WEB_URL", "http://127.0.0.1:1")
 	tests := []leafCase{
 		// ---- runtime bootstrap ----
 		{
@@ -125,7 +128,7 @@ func TestLeafHelpMiscCommands(t *testing.T) {
 			command:  "bot",
 			args:     []string{"status", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei bot status [flags]",
+			wantOut:  "Usage: kei bot status [NAME] [flags]",
 			wantErr:  "",
 		},
 		{
@@ -133,17 +136,17 @@ func TestLeafHelpMiscCommands(t *testing.T) {
 			args:     []string{"status", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei bot status [flags]",
+			wantErr:  "Usage: kei bot status [NAME] [flags]",
 		},
-		// (c) bot status requires --installation; no flags exits 2 before
-		// network.
+		// (c) skipped: without NAME or --installation, bot status asks Kei about
+		// the bot on this machine. TestBotStatusSelectsTheBot covers it with a
+		// temporary home and a fake server.
 		{
 			command:  "bot",
-			args:     []string{"status"},
-			required: []string{"installation"},
+			args:     []string{"status", "--installation", ""},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "missing required flag --installation",
+			wantErr:  "--installation must be a UUID",
 		},
 
 		// ---- setup ----
