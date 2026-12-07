@@ -855,6 +855,12 @@ Discord/AWS deployment the token is stored in the AWS secret's lowercase
 Kubernetes secret key the deployment consumes. Pass that property name as the
 script's second argument (it is the default).
 
+## End-to-end tests
+
+Changes to `kei connect` or `kei bot connections` also need a manual run of the
+end-to-end suite in the `kei` repo:
+[`tests/harness-e2e/README.md`](https://github.com/HaikeiLabs/kei/blob/main/tests/harness-e2e/README.md).
+
 ## Release process
 
 Releases are built and published by `.github/workflows/release.yaml`. For

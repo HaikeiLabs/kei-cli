@@ -356,3 +356,15 @@ func homeDir(t *testing.T) string {
 	}
 	return filepath.Dir(filepath.Dir(path))
 }
+
+// The question checks for a terminal itself. It does not depend on an earlier
+// question having refused.
+func TestConnectQuestionNeedsATerminal(t *testing.T) {
+	f := newFakeBots(t)
+	f.setUpMachine(t)
+	var stdout, stderr bytes.Buffer
+	connectOwnerConnections(&connectFlow{client: f.server.Client(), store: f.store, stdout: &stdout, stderr: &stderr, stdin: strings.NewReader("y\n")})
+	if f.on || len(f.writes) != 0 || strings.Contains(stderr.String(), "Allow this?") || !strings.Contains(stdout.String(), "kei bot connections enable") {
+		t.Errorf("on = %v, writes = %v\nstdout: %s\nstderr: %s", f.on, f.writes, stdout.String(), stderr.String())
+	}
+}
