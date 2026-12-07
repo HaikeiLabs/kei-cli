@@ -14,16 +14,19 @@ import (
 )
 
 type runtimeInstallationStatus struct {
-	ID              string              `json:"id"`
-	Platform        string              `json:"platform,omitempty"`
-	DisplayName     string              `json:"display_name,omitempty"`
-	WorkspaceID     string              `json:"workspace_id,omitempty"`
-	Status          string              `json:"status"`
-	BindingStatus   string              `json:"binding_status"`
-	Deployment      map[string]any      `json:"deployment,omitempty"`
-	RuntimeVersion  *string             `json:"runtime_version,omitempty"`
-	LastHeartbeatAt *time.Time          `json:"last_heartbeat_at,omitempty"`
-	PolicyBundle    *policyBundleHealth `json:"policy_bundle"`
+	ID              string         `json:"id"`
+	Platform        string         `json:"platform,omitempty"`
+	DisplayName     string         `json:"display_name,omitempty"`
+	WorkspaceID     string         `json:"workspace_id,omitempty"`
+	Status          string         `json:"status"`
+	BindingStatus   string         `json:"binding_status"`
+	Deployment      map[string]any `json:"deployment,omitempty"`
+	RuntimeVersion  *string        `json:"runtime_version,omitempty"`
+	LastHeartbeatAt *time.Time     `json:"last_heartbeat_at,omitempty"`
+	// OwnerConnections is absent for chat bots, without a credential, and from
+	// older servers.
+	OwnerConnections *ownerConnections   `json:"owner_connections,omitempty"`
+	PolicyBundle     *policyBundleHealth `json:"policy_bundle"`
 }
 
 // policyBundleHealth is the approved read-only projection from the shared T51

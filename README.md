@@ -303,7 +303,17 @@ kei bot agents list --installation INSTALLATION_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
+kei bot connections enable --installation INSTALLATION_ID
+kei bot connections disable --installation INSTALLATION_ID
 ```
+
+`kei bot connections enable` lets a `cli` installation use your own connected
+accounts in its workspace. Anyone who has its credential can use them too. It is
+off for every new credential, and rotating the credential turns it off. Only the installation's owner, who created
+or last rotated its credential, can turn it on. The command asks for an answer
+in a terminal and has no `--yes`. The owner or an admin can turn it off.
+`kei bot status` shows the setting as `owner_connections`. An owner with a linked
+chat account is not affected by it.
 
 `kei bot status` includes the installation lifecycle fields above and, when the
 server has reported it, a read-only `policy_bundle` snapshot with its state,

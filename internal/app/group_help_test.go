@@ -59,7 +59,7 @@ func TestGroupHelpContract(t *testing.T) {
 			helpArgs:    helpForms,
 			unknownArgs: []string{"bogus"},
 			invoke: func(args []string, stdout, stderr io.Writer) int {
-				return runBotCommand(args, stdout, stderr, nil, nil)
+				return runBotCommand(args, stdout, stderr, nil, nil, nil)
 			},
 		},
 		{
