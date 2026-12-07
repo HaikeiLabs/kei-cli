@@ -78,7 +78,7 @@ func runBotConnections(args []string, stdout, stderr io.Writer, stdin io.Reader,
 			fmt.Fprintf(stderr, "%s: %s: %v\n", command, label, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "The bot %s can no longer use its owner's connected accounts.\n", label)
+		fmt.Fprintf(stdout, "Turned off. Kei no longer gives the bot %s access to its owner's connected accounts. A running agent can keep using access it already has for about a minute, and a provider token it already holds until that expires.\n", label)
 		return 0
 	}
 	if bot.OwnerConnections == nil {

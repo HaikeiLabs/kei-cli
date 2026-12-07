@@ -158,7 +158,7 @@ func TestBotConnections(t *testing.T) {
 		"not the owner":             {args: "enable", answer: "y\n", server: forbidden, code: 1, write: enableCall, err: []string{"the server says no", "created or last rotated"}},
 		"old server":                {args: "enable", answer: "y\n", server: func(f *fakeBots) { f.oldServer = true }, code: 1, err: []string{"does not support"}},
 		"a chat bot":                {args: "enable helper", answer: "y\n", code: 1, err: []string{"slack"}},
-		"disable this machine":      {args: "disable", piped: true, server: func(f *fakeBots) { f.on = true }, write: disableCall, out: []string{label, "can no longer use"}, not: []string{botA}},
+		"disable this machine":      {args: "disable", piped: true, server: func(f *fakeBots) { f.on = true }, write: disableCall, out: []string{label, "for about a minute"}, not: []string{botA}},
 		"disable by name":           {args: "disable claude_code@laptop", piped: true, noSetup: true, write: disableCall, out: []string{label}},
 		"disable fails":             {args: "disable", server: forbidden, code: 1, write: disableCall, err: []string{"the server says no"}},
 		"no bot on this machine":    {args: "enable", answer: "y\n", noSetup: true, code: 2, err: []string{"claude_code@laptop", "codex@desk", "Lab", "NAME"}, not: []string{"helper", botA, botB}},
