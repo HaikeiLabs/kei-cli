@@ -417,6 +417,18 @@ Use `--service-principals` to list the other member type; that mode requires
 A binding only authorizes that installation/agent pair to select the principal;
 ordinary group policy grants still control access.
 
+Create and list agents. Creating an agent also creates its own principal, so
+adding the agent to a group gives it agent permissions from that group: Kei
+checks the agent's groups whenever it acts with agent permissions. `--agent`
+takes an agent name or ID:
+
+```sh
+kei agents create --name pedro --description "Sales and support intake" --workspace Main --yes
+kei agents list --workspace Main [--json]
+kei groups members add bug-reporters --agent pedro --workspace Main --yes
+kei groups members remove bug-reporters --agent pedro --workspace Main --yes
+```
+
 Move an agent (by ID or name) and its workspace-bound resources with an explicit plan. Dry runs never write; normal moves preview, refuse unresolved blockers, and require confirmation unless `--yes` is supplied:
 
 ```sh

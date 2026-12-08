@@ -28,6 +28,8 @@ func (r *repeatedFlag) Set(value string) error {
 var agentsGroup = commandGroup{
 	name: "agents",
 	commands: []groupCommand{
+		{name: "list", summary: "List agents"},
+		{name: "create", summary: "Create an agent"},
 		{name: "move", summary: "Move an agent to another workspace"},
 		{name: "delete", summary: "Delete an agent"},
 	},
@@ -39,6 +41,10 @@ func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 		return code
 	}
 	switch sub {
+	case "list":
+		return runAgentList(rest, stdout, stderr, client, store)
+	case "create":
+		return runAgentCreate(rest, stdout, stderr, stdin, client, store)
 	case "move":
 		return runAgentMove(rest, stdout, stderr, stdin, client, store)
 	case "delete":
