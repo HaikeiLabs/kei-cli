@@ -17,7 +17,8 @@ const clientHeaderName = "X-Kei-Client"
 var cliSubcommands = map[string]map[string]bool{
 	"audit":                   {"keys": true, "decrypt": true},
 	"audit.keys":              {"create": true, "list": true, "disable": true},
-	"bot":                     {"list": true, "init": true, "agents": true, "status": true, "delete": true, "credential": true, "bind": true},
+	"bot":                     {"list": true, "init": true, "agents": true, "status": true, "delete": true, "credential": true, "bind": true, "connections": true},
+	"bot.connections":         {"enable": true, "disable": true},
 	"bot.agents":              {"list": true, "add": true, "remove": true},
 	"connectors":              {"create": true, "test": true, "list": true, "get": true, "connect": true, "reconnect": true, "delete": true, "manifests": true, "tools": true, "templates": true},
 	"connectors.tools":        {"list": true, "show": true, "approve": true},

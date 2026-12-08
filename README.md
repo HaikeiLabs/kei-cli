@@ -299,6 +299,7 @@ credential is still active, so revoke the credential first. `--json` stdout
 remains the API response:
 
 ```sh
+kei bot status
 kei bot status --installation INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
 kei bot delete INSTALLATION_ID --yes
@@ -307,6 +308,30 @@ kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
 ```
+
+`kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
+`--installation`. Without either it shows the bot this machine is set up with.
+
+### Let a bot use your own connected accounts
+
+`kei connect` asks this after the setup, for the bot it set up. To change it
+later:
+
+```sh
+kei bot connections enable            # the bot this machine is set up with
+kei bot connections enable NAME       # another cli bot, by name
+kei bot connections disable [NAME]
+```
+
+While it is on, the bot can use your connected accounts in its workspace, and so
+can anyone who has its credential. Only turn it on for an agent that only
+you use. It is off for every new credential, and
+rotating the credential turns it off. Only the bot's owner, who created or last
+rotated its credential, can turn it on. That needs an answer in a terminal:
+`--yes` never allows it. The owner or an admin can turn it off.
+If two bots have the same name, choose one with `--installation ID`.
+`kei bot status` shows the setting as `owner_connections`. An owner with a linked
+chat account is not affected by it.
 
 `kei bot status` includes the installation lifecycle fields above and, when the
 server has reported it, a read-only `policy_bundle` snapshot with its state,
@@ -840,6 +865,12 @@ Discord/AWS deployment the token is stored in the AWS secret's lowercase
 `kei_runtime_token` JSON property, which the ExternalSecret maps onto the
 Kubernetes secret key the deployment consumes. Pass that property name as the
 script's second argument (it is the default).
+
+## End-to-end tests
+
+Changes to `kei connect` or `kei bot connections` also need a manual run of the
+end-to-end suite in the `kei` repo:
+[`tests/harness-e2e/README.md`](https://github.com/HaikeiLabs/kei/blob/main/tests/harness-e2e/README.md).
 
 ## Release process
 

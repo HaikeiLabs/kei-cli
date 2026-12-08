@@ -337,10 +337,12 @@ func completeConnectorCreate(session *connectorSession, plan connectorCreatePlan
 		if sealed, err = session.sealForWorkspace(secretField.Name, secret); err != nil {
 			return fail(fmt.Errorf("%w. Nothing was created", err))
 		}
-	case plan.request.CredentialRef != "":
+	case plan.request.CredentialRef != "" && plan.request.CredentialSource != contract.CredentialSourceOAuth:
 		// An external secret needs the store (it names the secret
 		// manager) but no credential-sync runtime (owner decision,
-		// HAI-1023 Q3).
+		// HAI-1023 Q3). An OAuth connector skips the check: its tokens
+		// are bridge-owned and its made-up reference never names a
+		// store entry (HAI-1267).
 		if err := session.preflightCredentialStore(false); err != nil {
 			return fail(fmt.Errorf("%w. Nothing was created", err))
 		}

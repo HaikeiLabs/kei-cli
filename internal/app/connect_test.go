@@ -40,6 +40,8 @@ func recordingConnectSteps(order *[]string) connectSteps {
 		installService: record("service"),
 		addHarness:     record("add"),
 		syncHarness:    record("sync"),
+		// The question has its own tests in bot_connections_test.go.
+		ownerConnections: func(*connectFlow) {},
 	}
 }
 

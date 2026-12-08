@@ -26,6 +26,9 @@ type connectFlow struct {
 	runtimeToken    string
 	configPath      string
 	controlPlaneURL string
+	stdin           io.Reader
+	interactive     bool
+	yes             bool
 }
 
 // connectSteps are the existing command code paths `kei connect` runs, in
@@ -40,6 +43,8 @@ type connectSteps struct {
 	installService   func(*connectFlow) error
 	addHarness       func(*connectFlow) error
 	syncHarness      func(*connectFlow) error
+	// ownerConnections runs after every step worked and cannot fail the setup.
+	ownerConnections func(*connectFlow)
 }
 
 func defaultConnectSteps() connectSteps {
@@ -51,6 +56,7 @@ func defaultConnectSteps() connectSteps {
 		installService:   connectInstallService,
 		addHarness:       connectAddHarness,
 		syncHarness:      connectSyncHarness,
+		ownerConnections: connectOwnerConnections,
 	}
 }
 
@@ -60,9 +66,15 @@ func defaultConnectSteps() connectSteps {
 // runtime configuration already holds a credential, the credential is never
 // re-requested (the server shows it once).
 func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore, steps connectSteps) int {
+	return runConnect(args, stdout, stderr, stdin, isTerminalReader(stdin), client, store, steps)
+}
+
+// runConnect is runConnectCommand with interactive saying whether a person at a
+// terminal answers the questions on stdin.
+func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, interactive bool, client *http.Client, store credentialStore, steps connectSteps) int {
 	lc := newCommandFlags("", "connect", "Set up a harness against Kei", stdout, stderr).WithArgs("HARNESS")
 	workspace := lc.fs.String("workspace", "", "workspace name (default: the organization's default workspace)")
-	yes := lc.fs.Bool("yes", false, "confirm without prompting")
+	yes := lc.fs.Bool("yes", false, "confirm the setup without prompting; never allows the agent to use your own connected accounts")
 	// Intercept -h/--help before parsePositionals (positionals before flags).
 	for _, a := range args {
 		if a == "-h" || a == "--help" {
@@ -133,7 +145,7 @@ func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader,
 	}
 
 	fmt.Fprintf(stdout, "Organization: %s\nWorkspace: %s\n", orgName, workspaceName)
-	if !confirmWrite(stdin, stderr, *yes, "Connect this machine to Kei?") {
+	if !confirmAction(stdin, stderr, *yes, interactive, "Connect this machine to Kei?") {
 		fmt.Fprintln(stderr, "connect aborted")
 		return 2
 	}
@@ -148,6 +160,9 @@ func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader,
 		workspaceID:     workspaceID,
 		configPath:      configPath,
 		controlPlaneURL: baseURL,
+		stdin:           stdin,
+		interactive:     interactive,
+		yes:             *yes,
 	}
 
 	if connectConfigComplete(configPath) {
@@ -187,6 +202,7 @@ func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader,
 		return 1
 	}
 	fmt.Fprintf(stdout, "Connected %s to Kei.\n", harnessName)
+	steps.ownerConnections(flow)
 	return 0
 }
 
