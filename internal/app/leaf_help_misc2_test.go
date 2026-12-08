@@ -10,9 +10,10 @@ import (
 // missing-required-flag behaviour.
 //
 // Skip (c) — missing-required-flag — for any command that would hit the
-// network first.  Commands with --installation (bot delete, bot bind,
+// network first.  Commands with --installation (bot bind,
 // bot agents list/add/remove) can be tested because the check fires
-// before any network call.  feedback --description also fires before
+// before any network call, and so can the positional-argument checks of
+// bot delete and agents delete.  feedback --description also fires before
 // network.  Connect uses parsePositionals and would reach the network.
 // Bot list and doctor have no required flags.
 func TestLeafHelpMisc2Commands(t *testing.T) {
@@ -47,7 +48,7 @@ func TestLeafHelpMisc2Commands(t *testing.T) {
 			command:  "bot",
 			args:     []string{"delete", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei bot delete [flags]",
+			wantOut:  "Usage: kei bot delete INSTALLATION [flags]",
 			wantErr:  "",
 		},
 		{
@@ -55,16 +56,39 @@ func TestLeafHelpMisc2Commands(t *testing.T) {
 			args:     []string{"delete", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei bot delete [flags]",
+			wantErr:  "Usage: kei bot delete INSTALLATION [flags]",
 		},
-		// (c) bot delete requires --installation; check fires before network.
+		// (c) bot delete requires INSTALLATION; check fires before network.
 		{
 			command:  "bot",
 			args:     []string{"delete"},
-			required: []string{"installation"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "missing required flag --installation",
+			wantErr:  "bot delete requires an installation ID",
+		},
+
+		// ---- agents delete ----
+		{
+			command:  "agents",
+			args:     []string{"delete", "-h"},
+			wantCode: 0,
+			wantOut:  "Usage: kei agents delete AGENT [flags]",
+			wantErr:  "",
+		},
+		{
+			command:  "agents",
+			args:     []string{"delete", "--definitely-unknown"},
+			wantCode: 2,
+			wantOut:  "",
+			wantErr:  "Usage: kei agents delete AGENT [flags]",
+		},
+		// (c) agents delete requires AGENT; check fires before network.
+		{
+			command:  "agents",
+			args:     []string{"delete"},
+			wantCode: 2,
+			wantOut:  "",
+			wantErr:  "agents delete requires an agent ID or name",
 		},
 
 		// ---- connect ----

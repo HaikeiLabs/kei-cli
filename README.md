@@ -293,13 +293,16 @@ is optional on `init`; when provided, the workspace ID or name is forwarded to
 the installation record.
 
 The command prints the installation ID. Use that ID to inspect the installation
-or manage its agent assignments:
+or manage its agent assignments. `kei bot delete INSTALLATION_ID` permanently
+removes the installation; the API refuses with a clear message while its
+credential is still active, so revoke the credential first. `--json` stdout
+remains the API response:
 
 ```sh
 kei bot status
 kei bot status --installation INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
-kei bot delete --installation INSTALLATION_ID --yes
+kei bot delete INSTALLATION_ID --yes
 kei bot agents list --installation INSTALLATION_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
@@ -422,6 +425,13 @@ kei agents move Default --to-workspace Playground --group Analysts=copy --instal
 ```
 
 Use repeatable `--group NAME=move|copy|leave` and `--installation ID=move_all|detach` options to resolve shared-resource decisions. If the agent's model-profile assignment has no destination equivalent, the move is blocked by default. `--model-profile drop` explicitly removes the assignment (not the source profile or its credentials); after the move, recreate the profile in the destination workspace and assign it with `kei model-profiles create --workspace DEST --display-name PROFILE --endpoint ENDPOINT --auth-type api_key --default-model MODEL --agent AGENT_ID`, providing the destination-scoped key via stdin, then restart the runtime. Human dry-run and next-step output explain this follow-up. After a successful move, human output also lists each installation whose credential was re-scoped and instructs you to run `kei-proxy policy sync --force`; `--json` stdout remains the API response.
+
+Delete an agent (by ID or name) from a workspace. The workspace is selected with `--workspace` (name or ID), or falls back to `KEI_WORKSPACE`, the workspace saved with `kei workspaces use`, and finally the default workspace. Deletion previews and requires confirmation unless `--yes` is supplied; `--json` stdout remains the API response. The API refuses the delete with a clear message while the agent still has runtime installations or group, connector-binding, or model-profile assignments:
+
+```sh
+kei agents delete Default --workspace Playground
+kei agents delete Default --workspace Playground --yes
+```
 
 The CLI always targets the Kei production API at `https://app.haikeilabs.com`.
 Set the `KEI_WEB_URL` environment variable to override the endpoint for
