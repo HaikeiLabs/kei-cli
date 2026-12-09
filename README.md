@@ -302,12 +302,19 @@ remains the API response:
 kei bot status
 kei bot status --installation INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
+kei bot update INSTALLATION_ID --ephemeral
+kei bot update INSTALLATION_ID --ephemeral=false
 kei bot delete INSTALLATION_ID --yes
 kei bot agents list --installation INSTALLATION_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
 ```
+
+Mark a runtime that runs only during jobs, such as a CI runner, with
+`--ephemeral`. It heartbeats only while a job runs, so the console shows its
+last run instead of a stale heartbeat. `kei bot list` and `kei bot status` show
+the flag. Only org owners and admins can change it.
 
 `kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
 `--installation`. Without either it shows the bot this machine is set up with.
