@@ -10,26 +10,24 @@ import (
 	"github.com/google/uuid"
 )
 
-func runBotDeleteCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("bot", "delete", "Delete a runtime installation", stdout, stderr)
-	installationID := lc.fs.String("installation", "", "Kei installation ID")
-	yes := lc.fs.Bool("yes", false, "confirm permanent deletion")
-	if rc, ok := parseLeaf(lc, args); !ok {
-		return rc
+func runBotDeleteCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
+	lc := newCommandFlags("bot", "delete", "Delete a runtime installation", stdout, stderr).WithArgs("INSTALLATION")
+	yes := yesFlag(lc.fs)
+	jsonOutput := jsonFlag(lc.fs)
+	if helpRequested(args) {
+		lc.printUsage(lc.stdout)
+		return 0
 	}
-	if lc.fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "bot delete accepts no positional arguments")
+	pos, err := parsePositionals(lc.fs, args, 1)
+	if err != nil {
+		fmt.Fprintln(stderr, "bot delete requires an installation ID")
 		return 2
 	}
-	if !requireFlags(lc.fs, stderr, "installation") {
+	if _, err := uuid.Parse(pos[0]); err != nil {
+		fmt.Fprintln(stderr, "bot delete: INSTALLATION must be a UUID")
 		return 2
 	}
-	if _, err := uuid.Parse(*installationID); err != nil {
-		fmt.Fprintln(stderr, "bot delete: --installation must be a UUID")
-		return 2
-	}
-	if !*yes {
-		fmt.Fprintln(stderr, "bot delete permanently removes the installation and revokes its credential; repeat with --yes")
+	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Delete runtime installation %s? This permanently removes it; revoke its credential first. Pass --yes to confirm without prompting.", pos[0])) {
 		return 2
 	}
 	baseURL, token, ok := loadCLIWebToken(store, stderr)
@@ -41,21 +39,30 @@ func runBotDeleteCommand(args []string, stdout, stderr io.Writer, client *http.C
 		fmt.Fprintf(stderr, "bot delete: %v\n", err)
 		return 1
 	}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, baseURL+"/api/v1/organizations/"+url.PathEscape(orgID)+"/runtime-installations/"+url.PathEscape(*installationID), nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, baseURL+"/api/v1/organizations/"+url.PathEscape(orgID)+"/runtime-installations/"+url.PathEscape(pos[0]), nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot delete: build request: %v\n", err)
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, _, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
 	if err != nil {
 		fmt.Fprintf(stderr, "bot delete: request: %v\n", err)
 		return 1
 	}
-	if statusCode != http.StatusNoContent {
-		fmt.Fprintf(stderr, "bot delete returned %d\n", statusCode)
+	if statusCode != http.StatusOK && statusCode != http.StatusNoContent {
+		fmt.Fprintf(stderr, "bot delete: %s (HTTP %d)\n", apiErrorMessage(body), statusCode)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Deleted runtime installation %s and revoked its credential.\n", *installationID)
+	if *jsonOutput {
+		if len(body) > 0 {
+			_, _ = stdout.Write(body)
+			if body[len(body)-1] != '\n' {
+				fmt.Fprintln(stdout)
+			}
+		}
+		return 0
+	}
+	fmt.Fprintf(stdout, "Deleted runtime installation %s.\n", pos[0])
 	return 0
 }

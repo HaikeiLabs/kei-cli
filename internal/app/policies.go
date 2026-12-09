@@ -279,7 +279,7 @@ var policyGroup = commandGroup{
 		{name: "get", summary: "Get a policy by ID"},
 		{name: "create", summary: "Create a policy"},
 		{name: "delete", summary: "Delete a policy"},
-		{name: "test", summary: "Test a policy"},
+		{name: "test", summary: "Test what Kei decides for a call"},
 		{name: "migration-report", summary: "Show ADR-038 policy migration report (dry run)"},
 	},
 }
@@ -779,6 +779,28 @@ func (c connector) label() string {
 	return c.Name
 }
 
+// resolvePolicyTestConnector turns an explicit --connector value (ID, name,
+// display name or slug) into the connector ID the policies:test endpoint
+// expects. It never defaults or warns: an omitted flag means the call does
+// not name a connector.
+func resolvePolicyTestConnector(session *policySession, requested string) (string, error) {
+	connectors := &connectorSession{client: session.client, baseURL: session.baseURL, token: session.token, orgID: session.orgID, workspaceID: session.workspaceID}
+	body, err := connectors.do(http.MethodGet, "", nil)
+	if err != nil {
+		return "", fmt.Errorf("list workspace connectors: %w", err)
+	}
+	var list []connector
+	if err := json.Unmarshal(body, &list); err != nil {
+		return "", fmt.Errorf("list workspace connectors: decode response: %w", err)
+	}
+	for _, c := range list {
+		if requested == c.ID || requested == c.Name || (c.DisplayName != "" && requested == c.DisplayName) || (c.Slug != "" && requested == c.Slug) {
+			return c.ID, nil
+		}
+	}
+	return "", fmt.Errorf("connector %q not found in this workspace; list them with kei connectors list", requested)
+}
+
 // chooseToolGrantConnector picks the connector a tool permit names (HAI-1070).
 // An explicit --connector must match a workspace connector by ID, name,
 // display name or slug. Without one, the workspace's only connector is used;
@@ -822,9 +844,14 @@ func chooseToolGrantConnector(session *policySession, requested string, none boo
 }
 
 func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("policy", "test", "Test a policy", stdout, stderr).WithArgs("TARGET")
+	lc := newCommandFlags("policy", "test", "Test what Kei decides for a call against the workspace's live policy state", stdout, stderr).WithArgs("TARGET")
 	workspace := workspaceFlag(lc.fs)
-	as := lc.fs.String("as", "", "subject to evaluate (e.g. group:Engineering, autogroup:member, autogroup:admin)")
+	as := lc.fs.String("as", "", "subject to evaluate: user:ID, sp:ID, agent:ID, group:ID, autogroup:member or autogroup:admin")
+	agent := lc.fs.String("agent", "", "with a tool: target: agent ID the harness would run the tool on")
+	connectorFlag := lc.fs.String("connector", "", "with a tool: target: connector (ID or name) the call targets")
+	capability := lc.fs.String("capability", "", "with --connector: capability the call exercises (e.g. create_issue)")
+	resourceID := lc.fs.String("resource-id", "", "with --connector: the exact resource the call touches")
+	toolArgs := lc.fs.String("tool-args", "", "with a connector tool target: JSON object of tool arguments, e.g. '{\"title\":\"Fix login\"}'")
 	jsonOutput := jsonFlag(lc.fs)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
@@ -848,9 +875,35 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 		fmt.Fprintf(stderr, "policy test: determine organization from login: %v\n", err)
 		return 1
 	}
+	body := map[string]any{"as": *as, "target": target}
+	if *agent != "" {
+		body["agent"] = *agent
+	}
+	if *capability != "" {
+		body["capability"] = *capability
+	}
+	if *resourceID != "" {
+		body["resource_id"] = *resourceID
+	}
+	if *connectorFlag != "" {
+		connectorID, err := resolvePolicyTestConnector(session, *connectorFlag)
+		if err != nil {
+			fmt.Fprintf(stderr, "policy test: %v\n", err)
+			return 1
+		}
+		body["connector"] = connectorID
+	}
+	if *toolArgs != "" {
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(*toolArgs), &parsed); err != nil {
+			fmt.Fprintf(stderr, "policy test: --tool-args must be a JSON object: %v\n", err)
+			return 2
+		}
+		body["tool_args"] = parsed
+	}
 	endpoint := session.baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) +
 		"/workspaces/" + url.PathEscape(session.workspaceID) + "/policies:test"
-	payload, err := session.request(http.MethodPost, endpoint, map[string]string{"as": *as, "target": target})
+	payload, err := session.request(http.MethodPost, endpoint, body)
 	if err != nil {
 		fmt.Fprintf(stderr, "policy test: %v\n", err)
 		return 1

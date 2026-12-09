@@ -293,17 +293,52 @@ is optional on `init`; when provided, the workspace ID or name is forwarded to
 the installation record.
 
 The command prints the installation ID. Use that ID to inspect the installation
-or manage its agent assignments:
+or manage its agent assignments. `kei bot delete INSTALLATION_ID` permanently
+removes the installation; the API refuses with a clear message while its
+credential is still active, so revoke the credential first. `--json` stdout
+remains the API response:
 
 ```sh
+kei bot status
 kei bot status --installation INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
-kei bot delete --installation INSTALLATION_ID --yes
+kei bot update INSTALLATION_ID --ephemeral
+kei bot update INSTALLATION_ID --ephemeral=false
+kei bot delete INSTALLATION_ID --yes
 kei bot agents list --installation INSTALLATION_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID
 kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
 ```
+
+Mark a runtime that runs only during jobs, such as a CI runner, with
+`--ephemeral`. It heartbeats only while a job runs, so the console shows its
+last run instead of a stale heartbeat. `kei bot list` and `kei bot status` show
+the flag. Only org owners and admins can change it.
+
+`kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
+`--installation`. Without either it shows the bot this machine is set up with.
+
+### Let a bot use your own connected accounts
+
+`kei connect` asks this after the setup, for the bot it set up. To change it
+later:
+
+```sh
+kei bot connections enable            # the bot this machine is set up with
+kei bot connections enable NAME       # another cli bot, by name
+kei bot connections disable [NAME]
+```
+
+While it is on, the bot can use your connected accounts in its workspace, and so
+can anyone who has its credential. Only turn it on for an agent that only
+you use. It is off for every new credential, and
+rotating the credential turns it off. Only the bot's owner, who created or last
+rotated its credential, can turn it on. That needs an answer in a terminal:
+`--yes` never allows it. The owner or an admin can turn it off.
+If two bots have the same name, choose one with `--installation ID`.
+`kei bot status` shows the setting as `owner_connections`. An owner with a linked
+chat account is not affected by it.
 
 `kei bot status` includes the installation lifecycle fields above and, when the
 server has reported it, a read-only `policy_bundle` snapshot with its state,
@@ -397,6 +432,13 @@ kei agents move Default --to-workspace Playground --group Analysts=copy --instal
 ```
 
 Use repeatable `--group NAME=move|copy|leave` and `--installation ID=move_all|detach` options to resolve shared-resource decisions. If the agent's model-profile assignment has no destination equivalent, the move is blocked by default. `--model-profile drop` explicitly removes the assignment (not the source profile or its credentials); after the move, recreate the profile in the destination workspace and assign it with `kei model-profiles create --workspace DEST --display-name PROFILE --endpoint ENDPOINT --auth-type api_key --default-model MODEL --agent AGENT_ID`, providing the destination-scoped key via stdin, then restart the runtime. Human dry-run and next-step output explain this follow-up. After a successful move, human output also lists each installation whose credential was re-scoped and instructs you to run `kei-proxy policy sync --force`; `--json` stdout remains the API response.
+
+Delete an agent (by ID or name) from a workspace. The workspace is selected with `--workspace` (name or ID), or falls back to `KEI_WORKSPACE`, the workspace saved with `kei workspaces use`, and finally the default workspace. Deletion previews and requires confirmation unless `--yes` is supplied; `--json` stdout remains the API response. The API refuses the delete with a clear message while the agent still has runtime installations or group, connector-binding, or model-profile assignments:
+
+```sh
+kei agents delete Default --workspace Playground
+kei agents delete Default --workspace Playground --yes
+```
 
 The CLI always targets the Kei production API at `https://app.haikeilabs.com`.
 Set the `KEI_WEB_URL` environment variable to override the endpoint for
@@ -542,12 +584,26 @@ kei policy create --workspace Main --group Engineering --deny 'path:*.env'
 kei policy create --workspace Main --group db-readers --allow tool:mysql_query --connector mysql-seed
 kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector
 kei policy test --workspace Main --as group:Engineering 'path:*.env'
+kei policy test --workspace Main --as user:USER_ID --connector linear --capability create_issue \
+  --resource-id issue-123 'tool:create_issue'
+kei policy test --workspace Main --as user:USER_ID \
+  --tool-args '{"title":"Fix login"}' 'tool:linear_create_issue'
 kei policy delete deny-env --workspace Main --yes        # ID or name
 kei policy migration-report --workspace Main               # read-only dry run (ADR-038)
 
 # An agent gets access through group membership (kei policy create --group), not a per-policy scope.
 # --agent-id is deprecated and ignored.
 ```
+
+`kei policy test` answers what the runtime decides for a call: `--as` takes a
+real subject (`user:ID`, `sp:ID`, `agent:ID`, `group:ID`, `autogroup:member`,
+`autogroup:admin`), and a `tool:` target can carry the context of the call:
+`--agent` names the agent the harness would run the tool on, `--connector`
+(ID or name) and `--capability` describe a harness tool target, `--resource-id`
+the exact resource it touches, and `--tool-args` a JSON object of tool
+arguments for a connector tool. Flags that do not apply to the target are
+rejected. With a catalog that supports call context, tool decisions and reason
+codes come from the runtime's policy engine for the supplied context.
 
 Kei releases a connector credential only to a permit that names that
 connector. A tool permit (`--allow tool:NAME`) takes `--connector ID|NAME`.
@@ -663,9 +719,9 @@ check the same readiness first and print the same message, for example
 the next step is the exact `kei credential-store put ...` command; the CLI
 never creates a store on its own. A connector that names an external secret
 with `--credential-ref` needs an active store but no credential-sync runtime.
-So does an API-key model profile created or updated with `--secret-ref`; when
-a model profile fails with `no_sync_runtime`, the message names `--secret-ref`
-as the alternative.
+So does an API-key model profile created or updated with `--secret-name`;
+when a model profile fails with `no_sync_runtime`, the message names
+`--secret-name` as the alternative.
 
 ```sh
 # Create the credential store (or replace its configuration), then change one field.
@@ -687,12 +743,13 @@ kei model-profiles create --workspace Main --display-name local --endpoint https
   --display-name openai --endpoint https://api.openai.com/v1 --default-model gpt-4.1 --auth-type api_key
 <secret-manager read> | kei model-profiles update openai --workspace Main --rotate-key
 
-# An API-key profile that uses a secret already in your credential store: no key
-# is read, nothing is delivered, and no credential-sync runtime is needed.
+# An API-key profile that uses a secret already in the configured credential
+# store: no key is read, nothing is delivered, and no credential-sync runtime is
+# needed. Pass the secret's name; Kei composes the reference from the store.
 kei model-profiles create --workspace Main --workspace-default \
   --display-name openai --endpoint https://api.openai.com/v1 --default-model gpt-4.1 \
-  --auth-type api_key --secret-ref aws-secrets-manager://us-east-1/acme/openai
-kei model-profiles update openai --workspace Main --secret-ref aws-secrets-manager://us-east-1/acme/openai-v2
+  --auth-type api_key --secret-name openai-prod
+kei model-profiles update openai --workspace Main --secret-name openai-prod-v2
 
 kei model-profiles list [--workspace Main] [--json]
 kei model-profiles get openai --workspace Main
@@ -717,9 +774,12 @@ Agent profile assignments are independent of the profile's workspace/org
 assignment. Agent operations require both `--workspace` and `--agent`.
 
 `kei model-profiles list` displays NAME, ID, MODEL, AUTH, CREDENTIAL, STATUS,
-DEFAULT, and ENDPOINT in a table. CREDENTIAL is the API's `credential_source`:
-`delivered` (a key sealed and delivered through credential sync), `reference`
-(a `--secret-ref` profile), or `-` (no key). Revoked profiles remain visible and are marked in
+DEFAULT, ENDPOINT, and SECRET in a table. CREDENTIAL is the API's
+`credential_source`: `delivered` (a key sealed and delivered through credential
+sync), `reference` (a `--secret-name` profile), or `-` (no key). SECRET is the
+composed `secret_ref` of a reference profile, and `-` otherwise; `get` and
+`--json` print the full response, including `secret_name`, `secret_version`
+and `secret_ref`. Revoked profiles remain visible and are marked in
 STATUS. Use `--json` to print the API response as JSON.
 
 An API key is never accepted as a flag and is never printed. The CLI seals it
@@ -727,18 +787,31 @@ to the credential-sync keys of the runtimes in the profile's scope (the
 agent's runtimes, or the workspace's for a workspace default) with the same
 KMP1 envelope used for connector secrets; only the sealed copies are sent.
 
-`--secret-ref REF` (create and update, `--auth-type api_key` only) is the
-alternative to credential sync: you write the key into your credential store
-yourself, and Kei stores only the reference. The CLI reads no key (a key piped
-on stdin with `--secret-ref` is an error), seals nothing, and still resolves
-the scope's credential store, which must be active; the reference must belong
-to that store's backend: `aws-secrets-manager://REGION/NAME`,
-`https://VAULT.vault.azure.net/secrets/NAME[/VERSION]`, or
-`projects/PROJECT/secrets/NAME[/versions/VERSION]`. The CLI checks only the
-shape; the API checks the reference against the backend. A reference profile
-is active immediately, and the runtimes that use it need read access to that
-secret. `--secret-ref` cannot be combined with `--rotate-key` or `--auth-type
-none`. It needs a Kei API with HAI-1190.
+`--secret-name NAME [--secret-version VERSION]` (create and update,
+`--auth-type api_key` only) is the alternative to credential sync: you write
+the key into a configured credential store yourself (the organization's store,
+or the workspace's override), and Kei stores only the reference. The API
+composes the reference from that store's vault, region or project and never
+adds its `secret_name_prefix`; a secret in another vault needs that vault
+configured as the workspace's override store
+(`kei credential-store put --workspace WS ...`). `--secret-version` pins an
+Azure Key Vault version (32 hex characters) or a GCP Secret Manager version
+number; AWS Secrets Manager takes none. On update, the name and version
+replace the reference together, so leaving out `--secret-version` clears a
+pinned version.
+
+The CLI reads no key (a key piped on stdin with `--secret-name` is an error;
+stdin is never read from a terminal or device, and an open pipe with no data
+is not waited on), seals nothing, and still resolves the scope's credential
+store, which must be active. It checks only the name's shape (Azure: 1-127 of
+`0-9A-Za-z-`; AWS: 1-512 of `A-Za-z0-9/_+=.@-`; GCP: 1-255 of `a-z0-9-`,
+starting with a letter), and rejects a value shaped like an API key or token
+(`sk-`, `sk-ant-`, `sk-proj-`, `ghp_`, `xoxb-`, `AKIA`, a JWT, and similar)
+without echoing it; the API checks the name against the store's backend. A
+reference profile is active
+immediately, and the runtimes that use it need read access to that secret.
+`--secret-name` cannot be combined with `--rotate-key` or `--auth-type none`.
+It needs a Kei API with HAI-1190.
 
 Create and update validate `--endpoint` locally with the same rule as the
 console and API, before making a request. Invalid endpoints print the specific
@@ -799,6 +872,12 @@ Discord/AWS deployment the token is stored in the AWS secret's lowercase
 `kei_runtime_token` JSON property, which the ExternalSecret maps onto the
 Kubernetes secret key the deployment consumes. Pass that property name as the
 script's second argument (it is the default).
+
+## End-to-end tests
+
+Changes to `kei connect` or `kei bot connections` also need a manual run of the
+end-to-end suite in the `kei` repo:
+[`tests/harness-e2e/README.md`](https://github.com/HaikeiLabs/kei/blob/main/tests/harness-e2e/README.md).
 
 ## Release process
 

@@ -19,12 +19,27 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 	flags.SetOutput(stderr)
 	installationID := flags.String("installation", "", "Kei installation ID")
 	name := flags.String("name", "", "new installation name")
+	ephemeral := flags.Bool("ephemeral", false, "mark a job-scoped runtime, such as a CI runner, that runs only during jobs; --ephemeral=false clears it")
+	// The installation may also come first, as in "bot update ID --ephemeral".
+	var positional string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		positional, args = args[0], args[1:]
+	}
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
+	set := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if positional != "" {
+		if *installationID != "" && *installationID != positional {
+			fmt.Fprintln(stderr, "bot update: give the installation once, as INSTALLATION or --installation")
+			return 2
+		}
+		*installationID = positional
+	}
 	displayName := strings.TrimSpace(*name)
-	if flags.NArg() != 0 || *installationID == "" || displayName == "" {
-		fmt.Fprintln(stderr, "bot update requires --installation ID and --name NAME")
+	if flags.NArg() != 0 || *installationID == "" || (!set["name"] && !set["ephemeral"]) || (set["name"] && displayName == "") {
+		fmt.Fprintln(stderr, "bot update requires INSTALLATION (or --installation ID) and --name NAME, --ephemeral[=false], or both")
 		return 2
 	}
 	if _, err := uuid.Parse(*installationID); err != nil {
@@ -35,6 +50,16 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 		fmt.Fprintln(stderr, "bot update: --name must be 255 characters or fewer")
 		return 2
 	}
+	fields := map[string]any{}
+	var mask []string
+	if set["name"] {
+		fields["display_name"] = displayName
+		mask = append(mask, "display_name")
+	}
+	if set["ephemeral"] {
+		fields["ephemeral"] = *ephemeral
+		mask = append(mask, "ephemeral")
+	}
 	baseURL, token, ok := loadCLIWebToken(store, stderr)
 	if !ok {
 		return 1
@@ -44,12 +69,12 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 		fmt.Fprintf(stderr, "bot update: %v\n", err)
 		return 1
 	}
-	body, err := json.Marshal(map[string]string{"display_name": displayName})
+	body, err := json.Marshal(fields)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot update: encode request: %v\n", err)
 		return 1
 	}
-	endpoint := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/runtime-installations/" + url.PathEscape(*installationID) + "?update_mask=display_name"
+	endpoint := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/runtime-installations/" + url.PathEscape(*installationID) + "?update_mask=" + url.QueryEscape(strings.Join(mask, ","))
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodPatch, endpoint, bytes.NewReader(body))
 	if err != nil {
 		fmt.Fprintf(stderr, "bot update: build request: %v\n", err)
@@ -64,7 +89,16 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 	}
 	switch status {
 	case http.StatusOK:
-		fmt.Fprintf(stdout, "Renamed runtime installation %s to %q.\n", *installationID, displayName)
+		if set["name"] {
+			fmt.Fprintf(stdout, "Renamed runtime installation %s to %q.\n", *installationID, displayName)
+		}
+		if set["ephemeral"] {
+			if *ephemeral {
+				fmt.Fprintf(stdout, "Runtime installation %s is now ephemeral: it is expected to run only during jobs.\n", *installationID)
+			} else {
+				fmt.Fprintf(stdout, "Runtime installation %s is not ephemeral.\n", *installationID)
+			}
+		}
 		return 0
 	case http.StatusNotFound:
 		fmt.Fprintln(stderr, "bot update: runtime installation not found")

@@ -26,8 +26,11 @@ func (r *repeatedFlag) Set(value string) error {
 }
 
 var agentsGroup = commandGroup{
-	name:     "agents",
-	commands: []groupCommand{{name: "move", summary: "Move an agent to another workspace"}},
+	name: "agents",
+	commands: []groupCommand{
+		{name: "move", summary: "Move an agent to another workspace"},
+		{name: "delete", summary: "Delete an agent"},
+	},
 }
 
 func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
@@ -38,6 +41,8 @@ func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 	switch sub {
 	case "move":
 		return runAgentMove(rest, stdout, stderr, stdin, client, store)
+	case "delete":
+		return runAgentDelete(rest, stdout, stderr, stdin, client, store)
 	default:
 		panic("unexpected subcommand: " + sub)
 	}
