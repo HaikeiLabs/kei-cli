@@ -27,8 +27,9 @@ import (
 )
 
 // offeredConnectorProviders are the providers Kei has built connectors for,
-// in the setup schema's display order (HAI-222). s3 is not a connector, and
-// notion is not offered yet. http_api is the generic connector any named API
+// in the setup schema's display order (HAI-222). s3 is not a connector.
+// notion is set up with its internal integration token only (opaque_ref);
+// its per-user OAuth is not offered yet (HAI-1195). http_api is the generic connector any named API
 // is registered as; there is no dedicated crm provider (HAI-384). skills_repo
 // is the workspace's agent skill source (HAI-431). The console refuses the
 // same set.
@@ -38,6 +39,7 @@ var offeredConnectorProviders = []contract.Provider{
 	contract.ProviderLinear,
 	contract.ProviderGitHub,
 	contract.ProviderTito,
+	contract.ProviderNotion,
 	contract.ProviderSkillsRepo,
 	contract.ProviderHTTPAPI,
 }
@@ -827,7 +829,7 @@ func (s *repeatedStrings) Set(value string) error {
 func runConnectorsCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("connectors", "create", "Create a data connector", stdout, stderr)
 	workspace := workspaceFlag(lc.fs)
-	providerFlag := lc.fs.String("provider", "", "provider: gmail, google_drive, linear, github, tito, skills_repo, http_api, or a database provider the catalog lists: postgres, mysql, mssql (or --template for a catalog template such as an MCP server)")
+	providerFlag := lc.fs.String("provider", "", "provider: gmail, google_drive, linear, github, tito, notion, skills_repo, http_api, or a database provider the catalog lists: postgres, mysql, mssql (or --template for a catalog template such as an MCP server)")
 	name := lc.fs.String("name", "", "connector name (letters, digits, and . _ : / -)")
 	accountModelFlag := lc.fs.String("account-model", "", "OAuth account model: per_user, shared, or domain_delegation (gmail, google_drive); skills_repo takes per_user, or --credential-ref instead; database providers (postgres, mysql, mssql) take shared only; cannot be combined with --template")
 	values := setupValues{}
