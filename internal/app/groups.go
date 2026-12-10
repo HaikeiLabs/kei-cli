@@ -454,11 +454,15 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 
 func runGroupsMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	for _, arg := range args {
+		if arg == "--agent" || strings.HasPrefix(arg, "--agent=") {
+			return runAgentGroupMembership(args, true, stdout, stderr, stdin, client, store)
+		}
 		if arg == "--service-principal" || strings.HasPrefix(arg, "--service-principal=") {
 			return runServicePrincipalGroupMembership(args, true, stdout, stderr, stdin, client, store)
 		}
 	}
 	lc := newCommandFlags("groups", "members add", "Add a member to a group", stdout, stderr).WithArgs("GROUP [USER]")
+	lc.fs.String("agent", "", "agent name or ID instead of a user (gives the agent agent permissions from this group)")
 	lc.fs.String("service-principal", "", "service principal name or UUID instead of a user")
 	workspace := workspaceFlagHelp(lc.fs, "workspace name or ID (default: the organization's default workspace)")
 	yes := yesFlag(lc.fs)
@@ -502,11 +506,15 @@ func runGroupsMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Reade
 
 func runGroupsMembersRemove(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	for _, arg := range args {
+		if arg == "--agent" || strings.HasPrefix(arg, "--agent=") {
+			return runAgentGroupMembership(args, false, stdout, stderr, stdin, client, store)
+		}
 		if arg == "--service-principal" || strings.HasPrefix(arg, "--service-principal=") {
 			return runServicePrincipalGroupMembership(args, false, stdout, stderr, stdin, client, store)
 		}
 	}
 	lc := newCommandFlags("groups", "members remove", "Remove a member from a group", stdout, stderr).WithArgs("GROUP [USER]")
+	lc.fs.String("agent", "", "agent name or ID instead of a user (gives the agent agent permissions from this group)")
 	lc.fs.String("service-principal", "", "service principal name or UUID instead of a user")
 	workspace := workspaceFlagHelp(lc.fs, "workspace name or ID (default: the organization's default workspace)")
 	yes := yesFlag(lc.fs)
