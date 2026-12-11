@@ -1081,7 +1081,8 @@ func TestHarnessSyncCheckFetchErrorExits2(t *testing.T) {
 	}
 }
 
-// RED: --manifest flag parsing and validation (Step 1 of HAI-683).
+// HAI-1261: --manifest flag parsing and validation. The route is an object in
+// v3/v4 manifests (and absent in v2), never a string.
 func TestHarnessSyncManifestValidation(t *testing.T) {
 	manifestDir := t.TempDir()
 	writeFile := func(name, content string) string {
@@ -1091,9 +1092,10 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 		}
 		return p
 	}
-	validFile := writeFile("valid.json", `{"schema":"kei.tool-manifest/v2","tools":[{"name":"x","route":"x"}]}`)
+	validFile := writeFile("valid.json", `{"schema":"kei.tool-manifest/v2","tools":[{"name":"x","operation_class":"read"}]}`)
 	badJSON := writeFile("bad.json", `not json`)
 	emptyTools := writeFile("empty.json", `{"schema":"kei.tool-manifest/v2","tools":[]}`)
+	unknownSchema := writeFile("unknown.json", `{"schema":"kei.tool-manifest/v9","tools":[{"name":"x"}]}`)
 	nonexistent := filepath.Join(manifestDir, "nope.json")
 
 	tests := []struct {
@@ -1132,6 +1134,12 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 			code: 2,
 			want: "empty",
 		},
+		{
+			name: "manifest unknown schema",
+			args: []string{"--manifest", unknownSchema, "--harness", "custom"},
+			code: 2,
+			want: "unsupported schema",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1148,10 +1156,9 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 	}
 }
 
-// RED: --dry-run with --manifest lists tools and makes no HTTP request (Step 2 of HAI-683).
-// Before implementation, this exits 1 because config loading runs and fails.
-// After implementation, it exits 0, lists tool names on stdout, and the httptest
-// server is never hit.
+// HAI-1261: --dry-run with --manifest lists name (operation_class) for every
+// manifest version and makes no HTTP request. The v4 case exercises the object
+// route that used to fail parsing.
 func TestHarnessSyncManifestDryRun(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("dry-run must not make HTTP request, got: %s %s", r.Method, r.URL.Path)
@@ -1159,46 +1166,61 @@ func TestHarnessSyncManifestDryRun(t *testing.T) {
 	defer server.Close()
 
 	home := t.TempDir()
-	manifestFile := filepath.Join(home, "tools.json")
-	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":"tool-a","route":"read"},{"name":"tool-b","route":"write"}]}`), 0600); err != nil {
+	v2File := filepath.Join(home, "tools-v2.json")
+	if err := os.WriteFile(v2File, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":"tool-a","operation_class":"read"},{"name":"tool-b","operation_class":"write"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	v4File := filepath.Join(home, "tools-v4.json")
+	if err := os.WriteFile(v4File, []byte(`{"schema":"kei.tool-manifest/v4","sync_mode":"merge","tools":[{"name":"deepagents.glob","operation_class":"read","route":{"harness_executor":{"executor":"pedro-bots","registration":"deepagents.glob"}}},{"name":"deepagents.execute","operation_class":"write","route":{"harness_executor":{"executor":"pedro-bots","registration":"deepagents.execute"}}}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// Point --config at a non-existent file so the test fails fast if
 	// the dry-run path doesn't intercept before config loading.
 	nowhereConfig := filepath.Join(home, "nonexistent-config.yaml")
 
-	var stdout, stderr bytes.Buffer
-	code := runHarnessSync([]string{
-		"--manifest", manifestFile,
-		"--harness", "custom",
-		"--dry-run",
-		"--config", nowhereConfig,
-	}, &stdout, &stderr, server.Client(), nil, harness.Default)
+	for _, tc := range []struct {
+		name string
+		file string
+		want []string
+	}{
+		{"v2", v2File, []string{"tool-a (read)", "tool-b (write)"}},
+		{"v4 object route", v4File, []string{"deepagents.glob (read)", "deepagents.execute (write)"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := runHarnessSync([]string{
+				"--manifest", tc.file,
+				"--harness", "custom",
+				"--dry-run",
+				"--config", nowhereConfig,
+			}, &stdout, &stderr, server.Client(), nil, harness.Default)
 
-	out := stdout.String()
-	errStr := stderr.String()
-	if code != 0 {
-		t.Fatalf("dry-run exit=%d; stderr=%q; want exit=0 with tool names on stdout", code, errStr)
-	}
-	if !strings.Contains(out, "tool-a") || !strings.Contains(out, "tool-b") {
-		t.Fatalf("stdout should list tools; got=%q", out)
-	}
-	if !strings.Contains(out, "Would sync") {
-		t.Fatalf("stdout missing summary; got=%q", out)
-	}
-	if errStr != "" {
-		t.Fatalf("stderr should be empty; got=%q", errStr)
+			out := stdout.String()
+			errStr := stderr.String()
+			if code != 0 {
+				t.Fatalf("dry-run exit=%d; stderr=%q; want exit=0 with tool names on stdout", code, errStr)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Fatalf("stdout should list %q; got=%q", want, out)
+				}
+			}
+			if !strings.Contains(out, "Would sync") {
+				t.Fatalf("stdout missing summary; got=%q", out)
+			}
+			if errStr != "" {
+				t.Fatalf("stderr should be empty; got=%q", errStr)
+			}
+		})
 	}
 }
 
-// RED/Step 3: --manifest with valid config PUTs to /api/v1/runtime/tools and
-// exits 0 on success. Before implementation, the code falls through to
-// syncHarnessBundle which hits the wrong endpoint.
-func TestHarnessSyncManifestSync(t *testing.T) {
-	const token = "my-secret-runtime-token"
-	manifestContent := `{"schema":"kei.tool-manifest/v2","tools":[{"name":"tool-a","route":"read"},{"name":"tool-b","route":"write"}]}`
-
-	var gotBody []byte
+// manifestSyncServer records the PUT the CLI sends to /api/v1/runtime/tools
+// and answers 200. It fails the test on any wrong method, path or auth.
+func manifestSyncServer(t *testing.T, token string) (*httptest.Server, *[]byte, *string) {
+	t.Helper()
+	gotBody := &[]byte{}
+	gotAccept := new(string)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			t.Fatalf("method = %s, want PUT", r.Method)
@@ -1212,13 +1234,22 @@ func TestHarnessSyncManifestSync(t *testing.T) {
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json", got)
 		}
-		var err error
-		gotBody, err = io.ReadAll(r.Body)
+		*gotAccept = r.Header.Get("Accept")
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Fatalf("read body: %v", err)
 		}
+		*gotBody = body
 		w.WriteHeader(http.StatusOK)
 	}))
+	return server, gotBody, gotAccept
+}
+
+// HAI-1261: --manifest with valid config PUTs to /api/v1/runtime/tools and
+// exits 0 on success.
+func TestHarnessSyncManifestSync(t *testing.T) {
+	const token = "my-secret-runtime-token"
+	server, gotBody, gotAccept := manifestSyncServer(t, token)
 	defer server.Close()
 
 	home := t.TempDir()
@@ -1232,7 +1263,7 @@ func TestHarnessSyncManifestSync(t *testing.T) {
 	}
 
 	manifestFile := filepath.Join(home, "tools.json")
-	if err := os.WriteFile(manifestFile, []byte(manifestContent), 0600); err != nil {
+	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":"tool-a","operation_class":"read"},{"name":"tool-b","operation_class":"write"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1255,23 +1286,129 @@ func TestHarnessSyncManifestSync(t *testing.T) {
 		t.Fatalf("token leaked in output\nstdout=%q\nstderr=%q", out, errStr)
 	}
 
-	// Verify the PUT body matches the manifest.
-	var sent struct {
-		Schema   string           `json:"schema"`
-		SyncMode string           `json:"sync_mode"`
-		Tools    []toolDefinition `json:"tools"`
+	// HAI-1261: the catalog negotiates the protocol through Accept; v2 bodies
+	// must carry the v2 media type.
+	if want := "application/vnd.kei.tool-manifest.v2+json"; *gotAccept != want {
+		t.Errorf("Accept = %q, want %q", *gotAccept, want)
 	}
-	if err := json.Unmarshal(gotBody, &sent); err != nil {
+
+	// The server decodes with DisallowUnknownFields: EntryV2 has only name,
+	// source, required_capabilities, resource_types, operation_class, service,
+	// description and enabled. sync_mode and route must never be sent.
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(*gotBody, &sent); err != nil {
 		t.Fatalf("decode sent body: %v", err)
 	}
-	if sent.Schema != "kei.tool-manifest/v2" {
-		t.Errorf("schema = %q, want kei.tool-manifest/v2", sent.Schema)
+	if _, ok := sent["sync_mode"]; ok {
+		t.Errorf("v2 body must not carry sync_mode; body=%s", *gotBody)
 	}
-	if sent.SyncMode != "full" {
-		t.Errorf("sync_mode = %q, want full", sent.SyncMode)
+	var schema string
+	if err := json.Unmarshal(sent["schema"], &schema); err != nil || schema != "kei.tool-manifest/v2" {
+		t.Errorf("schema = %q (err %v), want kei.tool-manifest/v2", schema, err)
 	}
-	if len(sent.Tools) != 2 || sent.Tools[0].Name != "tool-a" || sent.Tools[1].Name != "tool-b" {
-		t.Errorf("tools = %+v", sent.Tools)
+	var tools []map[string]json.RawMessage
+	if err := json.Unmarshal(sent["tools"], &tools); err != nil {
+		t.Fatalf("decode sent tools: %v", err)
+	}
+	if len(tools) != 2 {
+		t.Fatalf("sent %d tools, want 2; body=%s", len(tools), *gotBody)
+	}
+	for i, tool := range tools {
+		if _, ok := tool["route"]; ok {
+			t.Errorf("tools[%d] must not carry route; body=%s", i, *gotBody)
+		}
+	}
+	var names []string
+	for _, tool := range tools {
+		var name string
+		_ = json.Unmarshal(tool["name"], &name)
+		names = append(names, name)
+	}
+	if names[0] != "tool-a" || names[1] != "tool-b" {
+		t.Errorf("tools = %v, want [tool-a tool-b]", names)
+	}
+}
+
+// HAI-1261: a v4 manifest is PUT byte-for-byte with the v4 Accept media type,
+// including sync_mode (replace|merge) and object routes.
+func TestHarnessSyncManifestSyncV4(t *testing.T) {
+	const token = "my-secret-runtime-token"
+	server, gotBody, gotAccept := manifestSyncServer(t, token)
+	defer server.Close()
+
+	home := t.TempDir()
+	configPath := filepath.Join(home, "config")
+	if err := saveRuntimeConfig(configPath, runtimeConfig{
+		ControlPlaneURL: server.URL,
+		RuntimeToken:    token,
+		HarnessURL:      "http://127.0.0.1:8088",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A realistic v4 file with object harness_executor routes.
+	manifestFile := filepath.Join(home, "tools.json")
+	data, err := os.ReadFile(filepath.Join("testdata", "tool-manifest-v4-pedro-bots.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestFile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runHarnessSync([]string{
+		"--manifest", manifestFile,
+		"--harness", "custom",
+		"--config", configPath,
+	}, &stdout, &stderr, server.Client(), nil, harness.Default)
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0; stderr=%q", code, stderr.String())
+	}
+	if want := "application/vnd.kei.tool-manifest.v4+json"; *gotAccept != want {
+		t.Errorf("Accept = %q, want %q", *gotAccept, want)
+	}
+	if string(*gotBody) != string(data) {
+		t.Errorf("v4 body was not sent byte-for-byte\nwant=%s\ngot =%s", data, *gotBody)
+	}
+}
+
+// HAI-1261: a v3 manifest is PUT byte-for-byte with the v3 Accept media type.
+func TestHarnessSyncManifestSyncV3(t *testing.T) {
+	const token = "my-secret-runtime-token"
+	server, gotBody, gotAccept := manifestSyncServer(t, token)
+	defer server.Close()
+
+	home := t.TempDir()
+	configPath := filepath.Join(home, "config")
+	if err := saveRuntimeConfig(configPath, runtimeConfig{
+		ControlPlaneURL: server.URL,
+		RuntimeToken:    token,
+		HarnessURL:      "http://127.0.0.1:8088",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	manifestContent := `{"schema":"kei.tool-manifest/v3","tools":[{"name":"tool-a","source":"github","operation_class":"read","service":"github","route":{"connector_binding":{"agent_id":"agent-1","connector_id":"conn-1"}},"required_capabilities":["pull_request.read"]}]}`
+	manifestFile := filepath.Join(home, "tools.json")
+	if err := os.WriteFile(manifestFile, []byte(manifestContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runHarnessSync([]string{
+		"--manifest", manifestFile,
+		"--harness", "custom",
+		"--config", configPath,
+	}, &stdout, &stderr, server.Client(), nil, harness.Default)
+	if code != 0 {
+		t.Fatalf("exit=%d, want 0; stderr=%q", code, stderr.String())
+	}
+	if want := "application/vnd.kei.tool-manifest.v3+json"; *gotAccept != want {
+		t.Errorf("Accept = %q, want %q", *gotAccept, want)
+	}
+	if string(*gotBody) != manifestContent {
+		t.Errorf("v3 body was not sent byte-for-byte\nwant=%s\ngot =%s", manifestContent, *gotBody)
 	}
 }
 
@@ -1296,7 +1433,7 @@ func TestHarnessSyncManifestSync400(t *testing.T) {
 	}
 
 	manifestFile := filepath.Join(home, "tools.json")
-	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":"","route":"x"}]}`), 0600); err != nil {
+	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":""}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
