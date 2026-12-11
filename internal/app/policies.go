@@ -913,6 +913,17 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 		DecidedBy  string  `json:"decided_by"`
 		ReasonCode *string `json:"reason_code"`
 		Hint       *string `json:"hint"`
+		// Shell targets: the construct the shell parser refused, and the
+		// per-stage decisions of a joined line (failing_stage is 1-based).
+		SyntaxCode   *string `json:"syntax_code,omitempty"`
+		FailingStage *int    `json:"failing_stage,omitempty"`
+		Stages       []struct {
+			Index      int     `json:"index"`
+			Command    string  `json:"command"`
+			Decision   string  `json:"decision"`
+			DecidedBy  string  `json:"decided_by,omitempty"`
+			ReasonCode *string `json:"reason_code,omitempty"`
+		} `json:"stages,omitempty"`
 	}
 	if err := json.Unmarshal(payload, &result); err != nil {
 		fmt.Fprintf(stderr, "policy test: decode response: %v\n", err)
@@ -932,6 +943,22 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 	}
 	if result.ReasonCode != nil && *result.ReasonCode != "" {
 		fmt.Fprintf(stdout, "Reason code: %s\n", *result.ReasonCode)
+	}
+	if result.SyntaxCode != nil && *result.SyntaxCode != "" {
+		fmt.Fprintf(stdout, "Shell syntax: %s\n", *result.SyntaxCode)
+	}
+	if result.FailingStage != nil {
+		fmt.Fprintf(stdout, "Failing stage: %d\n", *result.FailingStage)
+	}
+	if len(result.Stages) > 0 {
+		fmt.Fprintln(stdout, "Stages:")
+		for _, s := range result.Stages {
+			line := fmt.Sprintf("  %d  %-8s  %s", s.Index, s.Decision, s.Command)
+			if s.DecidedBy != "" {
+				line += "  (" + s.DecidedBy + ")"
+			}
+			fmt.Fprintln(stdout, line)
+		}
 	}
 	if result.Hint != nil && *result.Hint != "" {
 		fmt.Fprintln(stdout, "Hint:")
