@@ -112,17 +112,13 @@ func runAuditDecryptCommand(args []string, stdout, stderr io.Writer, client *htt
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusUnauthorized {
-		fmt.Fprintln(stderr, "audit decrypt: not logged in; run kei login first")
-		return 1
-	}
 	if resp.StatusCode == http.StatusNotFound {
 		fmt.Fprintf(stderr, "audit decrypt: record %q not found\n", *recordID)
 		return 1
 	}
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintf(stderr, "audit decrypt: server returned %d: %s\n", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		fmt.Fprintln(stderr, auditHTTPError("audit decrypt", resp.StatusCode, respBody))
 		return 1
 	}
 
