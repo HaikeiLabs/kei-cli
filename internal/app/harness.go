@@ -456,18 +456,106 @@ func bundleFetchHint(detail string) string {
 	}
 }
 
-// toolDefinition captures the fields of a single tool in a tool-manifest/v2
-// document for --manifest dry-run listing and the eventual catalog PUT.
-type toolDefinition struct {
-	Name                 string   `json:"name"`
-	Route                string   `json:"route"`
-	Source               string   `json:"source,omitempty"`
-	RequiredCapabilities []string `json:"required_capabilities,omitempty"`
-	ResourceTypes        []string `json:"resource_types,omitempty"`
-	OperationClass       string   `json:"operation_class,omitempty"`
-	Service              string   `json:"service,omitempty"`
-	Description          string   `json:"description,omitempty"`
-	Enabled              *bool    `json:"enabled,omitempty"`
+// Tool-manifest schema identifiers and the Accept media types the catalog
+// (kei-policy-catalog pkg/toolsync, internal/runtime/tool_sync.go) negotiates
+// with for PUT /api/v1/runtime/tools. v3/v4 bodies must be sent unchanged;
+// v2 bodies are re-encoded because EntryV2 has no route field.
+const (
+	toolManifestSchemaV2 = "kei.tool-manifest/v2"
+	toolManifestSchemaV3 = "kei.tool-manifest/v3"
+	toolManifestSchemaV4 = "kei.tool-manifest/v4"
+)
+
+func toolManifestAccept(schema string) (string, bool) {
+	switch schema {
+	case toolManifestSchemaV2:
+		return "application/vnd.kei.tool-manifest.v2+json", true
+	case toolManifestSchemaV3:
+		return "application/vnd.kei.tool-manifest.v3+json", true
+	case toolManifestSchemaV4:
+		return "application/vnd.kei.tool-manifest.v4+json", true
+	default:
+		return "", false
+	}
+}
+
+// toolManifestRoute is the v3/v4 route union: exactly one of connector_binding
+// or harness_executor. It is an object, never a string.
+type toolManifestRoute struct {
+	ConnectorBinding *struct {
+		AgentID     string `json:"agent_id"`
+		ConnectorID string `json:"connector_id"`
+	} `json:"connector_binding,omitempty"`
+	HarnessExecutor *struct {
+		Executor     string `json:"executor"`
+		Registration string `json:"registration"`
+	} `json:"harness_executor,omitempty"`
+}
+
+// manifestToolEntry captures the fields of a single tool in a v3/v4 tool
+// manifest for --manifest dry-run listing. The route is an object, unlike the
+// string route some older manifests carried.
+type manifestToolEntry struct {
+	Name           string             `json:"name"`
+	Route          *toolManifestRoute `json:"route"`
+	OperationClass string             `json:"operation_class,omitempty"`
+}
+
+// parseToolManifest reads a tool-manifest file and returns its schema, the
+// raw tools array, and dry-run entries (name plus operation class). v2 has no
+// route; v3/v4 routes are objects. The raw bytes of the whole file are kept so
+// v3/v4 can be PUT unchanged.
+type parsedToolManifest struct {
+	schema   string
+	tools    json.RawMessage
+	entries  []manifestToolEntry
+	fileData []byte
+}
+
+func parseToolManifest(data []byte) (*parsedToolManifest, error) {
+	var header struct {
+		Schema string          `json:"schema"`
+		Tools  json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, fmt.Errorf("invalid JSON: %v", err)
+	}
+	if len(header.Tools) == 0 {
+		return nil, errors.New("missing 'tools' field")
+	}
+	var tools []json.RawMessage
+	if err := json.Unmarshal(header.Tools, &tools); err != nil {
+		return nil, fmt.Errorf("'tools' must be a JSON array: %v", err)
+	}
+	if len(tools) == 0 {
+		return nil, errors.New("tools array is empty; nothing to sync")
+	}
+	if _, ok := toolManifestAccept(header.Schema); !ok {
+		return nil, fmt.Errorf("unsupported schema %q (want %s, %s or %s)", header.Schema, toolManifestSchemaV2, toolManifestSchemaV3, toolManifestSchemaV4)
+	}
+	parsed := &parsedToolManifest{schema: header.Schema, tools: header.Tools, fileData: data}
+	for i, raw := range tools {
+		var entry manifestToolEntry
+		if err := json.Unmarshal(raw, &entry); err != nil {
+			return nil, fmt.Errorf("tools[%d]: invalid tool object: %v", i, err)
+		}
+		parsed.entries = append(parsed.entries, entry)
+	}
+	return parsed, nil
+}
+
+// v2ManifestEntry is one tool in a kei.tool-manifest/v2 body. EntryV2 has no
+// route field and the server decodes with DisallowUnknownFields, so the CLI
+// must not send one.
+type v2ManifestEntry struct {
+	Name                 string          `json:"name"`
+	Source               string          `json:"source,omitempty"`
+	RequiredCapabilities []string        `json:"required_capabilities,omitempty"`
+	ResourceTypes        json.RawMessage `json:"resource_types,omitempty"`
+	OperationClass       string          `json:"operation_class,omitempty"`
+	Service              string          `json:"service,omitempty"`
+	Description          string          `json:"description,omitempty"`
+	Enabled              *bool           `json:"enabled,omitempty"`
 }
 
 func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore, registry *harness.Registry) int {
@@ -519,7 +607,7 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 		fmt.Fprintf(stderr, "--harness must be %s\n", harness.JoinOr(registry.Kinds()))
 		return 2
 	}
-	var manifestToolDefs []toolDefinition // populated by --manifest, used after config
+	var manifest *parsedToolManifest // populated by --manifest, used after config
 	if *manifestPath != "" {
 		if *kindFilter != "custom" {
 			fmt.Fprintln(stderr, "harness sync: --manifest requires --harness custom")
@@ -534,29 +622,16 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 			fmt.Fprintf(stderr, "harness sync: --manifest: read: %v\n", err)
 			return 2
 		}
-		var raw struct {
-			Tools json.RawMessage `json:"tools"`
-		}
-		if err := json.Unmarshal(data, &raw); err != nil {
-			fmt.Fprintf(stderr, "harness sync: --manifest: invalid JSON: %v\n", err)
+		parsed, err := parseToolManifest(data)
+		if err != nil {
+			fmt.Fprintf(stderr, "harness sync: --manifest: %v\n", err)
 			return 2
 		}
-		if len(raw.Tools) == 0 {
-			fmt.Fprintln(stderr, "harness sync: --manifest: missing 'tools' field")
-			return 2
-		}
-		if err := json.Unmarshal(raw.Tools, &manifestToolDefs); err != nil {
-			fmt.Fprintf(stderr, "harness sync: --manifest: 'tools' must be a JSON array: %v\n", err)
-			return 2
-		}
-		if len(manifestToolDefs) == 0 {
-			fmt.Fprintln(stderr, "harness sync: --manifest: tools array is empty; nothing to sync")
-			return 2
-		}
+		manifest = parsed
 		if *dryRun {
-			fmt.Fprintf(stdout, "Would sync %d tool(s) from %s:\n", len(manifestToolDefs), *manifestPath)
-			for _, t := range manifestToolDefs {
-				fmt.Fprintf(stdout, "  %s (%s)\n", t.Name, t.Route)
+			fmt.Fprintf(stdout, "Would sync %d tool(s) from %s:\n", len(manifest.entries), *manifestPath)
+			for _, t := range manifest.entries {
+				fmt.Fprintf(stdout, "  %s (%s)\n", t.Name, t.OperationClass)
 			}
 			return 0
 		}
@@ -573,8 +648,8 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 	if *check {
 		return checkHarnessDrift(context.Background(), config, *kindFilter, *jsonOutput, stdout, stderr, client, registry, harness.OSEnv(), time.Now)
 	}
-	if manifestToolDefs != nil {
-		return syncManifestTools(context.Background(), config, *manifestPath, manifestToolDefs, stdout, stderr, client)
+	if manifest != nil {
+		return syncManifestTools(context.Background(), config, *manifestPath, manifest, stdout, stderr, client)
 	}
 	code := syncHarnessBundle(context.Background(), config, *kindFilter, *dryRun, *noHook, stdout, stderr, client, registry, harness.OSEnv(), time.Now)
 	if code == 0 && !*dryRun {
@@ -583,22 +658,38 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 	return code
 }
 
-// syncManifestTools PUTs the --manifest tool definitions to the Kei catalog.
+// syncManifestTools PUTs the --manifest tool manifest to the Kei catalog.
+// v3/v4 bodies are sent byte-for-byte with a matching Accept media type, which
+// is how the catalog negotiates the protocol; v2 bodies are re-encoded without
+// sync_mode or route (the server's EntryV2 rejects both as unknown fields).
 // It exits 0 on success, 1 on server error, 2 on client error.
-func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath string, tools []toolDefinition, stdout, stderr io.Writer, client *http.Client) int {
-	body := struct {
-		Schema   string           `json:"schema"`
-		SyncMode string           `json:"sync_mode"`
-		Tools    []toolDefinition `json:"tools"`
-	}{
-		Schema:   "kei.tool-manifest/v2",
-		SyncMode: "full",
-		Tools:    tools,
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		fmt.Fprintf(stderr, "harness sync: encode manifest: %v\n", err)
+func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath string, manifest *parsedToolManifest, stdout, stderr io.Writer, client *http.Client) int {
+	accept, ok := toolManifestAccept(manifest.schema)
+	if !ok {
+		fmt.Fprintf(stderr, "harness sync: --manifest: unsupported schema %q\n", manifest.schema)
 		return 2
+	}
+	payload := manifest.fileData
+	toolCount := len(manifest.entries)
+	if manifest.schema == toolManifestSchemaV2 {
+		var v2Tools []v2ManifestEntry
+		if err := json.Unmarshal(manifest.tools, &v2Tools); err != nil {
+			fmt.Fprintf(stderr, "harness sync: --manifest: 'tools' must be a JSON array: %v\n", err)
+			return 2
+		}
+		body := struct {
+			Schema string            `json:"schema"`
+			Tools  []v2ManifestEntry `json:"tools"`
+		}{
+			Schema: toolManifestSchemaV2,
+			Tools:  v2Tools,
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			fmt.Fprintf(stderr, "harness sync: encode manifest: %v\n", err)
+			return 2
+		}
+		payload = encoded
 	}
 
 	endpoint := strings.TrimRight(config.ControlPlaneURL, "/") + "/api/v1/runtime/tools"
@@ -608,6 +699,7 @@ func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath s
 		return 2
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", accept)
 	req.Header.Set("Authorization", "Bearer "+config.RuntimeToken)
 
 	resp, err := client.Do(req)
@@ -624,7 +716,7 @@ func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath s
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-		fmt.Fprintf(stdout, "Synced %d tool(s) from %s to the Kei catalog.\n", len(tools), manifestPath)
+		fmt.Fprintf(stdout, "Synced %d tool(s) from %s to the Kei catalog.\n", toolCount, manifestPath)
 		return 0
 	}
 
