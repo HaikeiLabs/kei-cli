@@ -531,8 +531,20 @@ kei connectors manifests show CONNECTOR_ID --workspace Main               # newe
 kei connectors manifests show CONNECTOR_ID MANIFEST_ID --workspace Main
 kei connectors manifests approve CONNECTOR_ID MANIFEST_ID --workspace Main   # org admins; shows the changes, then asks (or --yes)
 kei connectors get CONNECTOR_ID --workspace Main   # http_api: base URL, methods, paths, auth header, secret ref; mcp: slug, MCP URL, issuer
+kei connectors update CONNECTOR_ID --workspace Main --add-capabilities github.git.refs.get,github.git.blobs.create --yes
+kei connectors update CONNECTOR_ID --workspace Main --remove-capabilities github.git.refs.create --yes
+kei connectors update CONNECTOR_ID --workspace Main --capabilities github.git.refs.get,github.git.refs.create --yes # replace the full declared set
 kei connectors delete CONNECTOR_ID --workspace Main --yes   # revokes the connector
 ```
+
+`connectors update` changes only the connector's declared capabilities through
+`PATCH /api/v1/data-connectors/{id}?update_mask=capabilities`. Use
+`--add-capabilities` / `--remove-capabilities` for a delta that preserves
+existing declarations, or `--capabilities` to replace the full set. New names
+must be present in the Catalog's `operation_capabilities` metadata. The command
+requires `--yes`; it does not change policies, bindings, OAuth connections, or
+credentials. A declaration makes an operation available to authorization—it
+does not grant permission to use it.
 
 Missing fields are prompted for, with the schema's labels and defaults. A
 secret field is never accepted as a flag: it is read from the terminal without

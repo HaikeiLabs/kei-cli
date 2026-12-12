@@ -34,9 +34,10 @@ type catalogProviderSummary struct {
 
 // catalogProviderDetail is GET /api/v1/connector-providers/{provider}.
 type catalogProviderDetail struct {
-	ID           string                `json:"id"`
-	Capabilities []contract.Capability `json:"capabilities"`
-	SetupSchema  *setup.SetupSchema    `json:"setup_schema"`
+	ID                    string                `json:"id"`
+	Capabilities          []contract.Capability `json:"capabilities"`
+	OperationCapabilities []json.RawMessage     `json:"operation_capabilities"`
+	SetupSchema           *setup.SetupSchema    `json:"setup_schema"`
 }
 
 // connectorNamePattern mirrors the contract's identifier rule for a
