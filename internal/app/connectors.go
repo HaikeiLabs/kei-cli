@@ -120,6 +120,7 @@ var connectorsGroup = commandGroup{
 		{name: "test", summary: "Test a connector"},
 		{name: "list", summary: "List connectors"},
 		{name: "get", summary: "Get a connector by ID"},
+		{name: "update", summary: "Update declared connector capabilities"},
 		{name: "connect", summary: "Connect a connector (OAuth)"},
 		{name: "reconnect", summary: "Reconnect a connector"},
 		{name: "delete", summary: "Delete a connector"},
@@ -143,6 +144,8 @@ func runConnectorsCommand(args []string, stdout, stderr io.Writer, stdin io.Read
 		return runConnectorsList(rest, stdout, stderr, client, store)
 	case "get":
 		return runConnectorsGet(rest, stdout, stderr, client, store)
+	case "update":
+		return runConnectorsUpdate(rest, stdout, stderr, client, store)
 	case "connect":
 		return runConnectorsConnect(rest, stdout, stderr, client, store)
 	case "reconnect":
@@ -242,6 +245,10 @@ func (s *connectorSession) do(method, path string, body any) ([]byte, error) {
 // doPath sends one workspace-scoped request and returns the response body, or
 // an error carrying the console's message and HTTP status.
 func (s *connectorSession) doPath(method, path string, body any) ([]byte, error) {
+	return s.doPathWithQuery(method, path, nil, body)
+}
+
+func (s *connectorSession) doPathWithQuery(method, path string, extraQuery url.Values, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -250,7 +257,13 @@ func (s *connectorSession) doPath(method, path string, body any) ([]byte, error)
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	endpoint := s.baseURL + path + "?" + url.Values{"workspace_id": {s.workspaceID}}.Encode()
+	query := url.Values{"workspace_id": {s.workspaceID}}
+	for key, values := range extraQuery {
+		for _, value := range values {
+			query.Add(key, value)
+		}
+	}
+	endpoint := s.baseURL + path + "?" + query.Encode()
 	req, err := http.NewRequestWithContext(context.Background(), method, endpoint, reader)
 	if err != nil {
 		return nil, err

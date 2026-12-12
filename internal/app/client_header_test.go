@@ -82,6 +82,7 @@ func TestDispatchedCommandPathNeverCarriesArguments(t *testing.T) {
 		{"harness", []string{"sync", "--dry-run"}, "harness.sync"},
 		{"groups", []string{"members", "add", "11111111-1111-1111-1111-111111111111", "--workspace", "Main"}, "groups.members.add"},
 		{"users", []string{"get", "22222222-2222-2222-2222-222222222222"}, "users.get"},
+		{"connectors", []string{"update", "33333333-3333-3333-3333-333333333333", "--workspace", "Main"}, "connectors.update"},
 		{"bot", []string{"init", "--platform", "cli", "--name", "My Bot"}, "bot.init"},
 		{"skills", []string{"status"}, "skills.status"},
 		{"login", []string{"--no-browser"}, "login"},

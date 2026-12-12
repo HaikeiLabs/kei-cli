@@ -45,6 +45,22 @@ func TestLeafHelpConnectors(t *testing.T) {
 			wantErr:  "Usage: kei connectors get NAME [flags]",
 		},
 
+		// ---- connectors update ----
+		{
+			command:  "connectors",
+			args:     []string{"update", "-h"},
+			wantCode: 0,
+			wantOut:  "Usage: kei connectors update CONNECTOR_ID [flags]",
+			wantErr:  "",
+		},
+		{
+			command:  "connectors",
+			args:     []string{"update", "--definitely-unknown"},
+			wantCode: 2,
+			wantOut:  "",
+			wantErr:  "Usage: kei connectors update CONNECTOR_ID [flags]",
+		},
+
 		// ---- connectors connect ----
 		{
 			command:  "connectors",
