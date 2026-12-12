@@ -354,3 +354,33 @@ func TestAuditDecryptMultiRecipient(t *testing.T) {
 		t.Fatalf("decrypted content mismatch:\n  got:  %q\n  want: %q", stdout, original)
 	}
 }
+
+// One record is served at the kebab-case audit-records resource, by the span
+// ID the console shows. The identity file is the one `audit keys create`
+// writes, comments included.
+func TestAuditDecryptReadsTheRecordBySpanID(t *testing.T) {
+	identity, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	identityPath := filepath.Join(t.TempDir(), "identity.txt")
+	if err := os.WriteFile(identityPath, []byte("# age identity file for Kei audit decryption\n# key_id: k1\n"+identity.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const args = `{"command":"git status"}`
+	var gotPath string
+	code, stdout, stderr := runAuditDecryptTest(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.Method + " " + r.URL.EscapedPath()
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"name":            "organizations/org-1/audit-records/span-1",
+			"id":              "span-1",
+			"args_ciphertext": encryptWithIdentity(t, identity, args),
+		})
+	}, "--record", "span-1", "--identity", identityPath, "--stdout")
+	if want := "GET /api/v1/organizations/org-1/audit-records/span-1"; gotPath != want {
+		t.Fatalf("request = %q, want %q", gotPath, want)
+	}
+	if code != 0 || !strings.Contains(stdout, args) {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %s", code, stdout, stderr)
+	}
+}
