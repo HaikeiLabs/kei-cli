@@ -22,7 +22,7 @@ set -eu
 # Flags:
 #   -v VERSION      Version to install (default: latest for kei; the pinned
 #                   kei-proxy version for --proxy-only)
-#   -d DIR          Install directory (default: /usr/local/bin)
+#   -d DIR          Install directory (default: /usr/local/bin or ~/.local/bin)
 #   -t TMPDIR       Temporary directory (default: mktemp -d)
 #   --proxy-only    Install only kei-proxy, from the standalone kei-proxy
 #                   release archives at <base>/kei-proxy/<version>/
@@ -59,7 +59,7 @@ Usage: install.sh [options]
 Options:
   -v VERSION      Version to install (default: latest for kei; the pinned
                   kei-proxy version for --proxy-only)
-  -d DIR          Install directory (default: /usr/local/bin)
+  -d DIR          Install directory (default: /usr/local/bin or ~/.local/bin)
   -t TMPDIR       Temporary directory (default: mktemp -d)
   --proxy-only    Install only kei-proxy, from the standalone kei-proxy
                   release archives at <base>/kei-proxy/<version>/
@@ -75,7 +75,7 @@ USAGE
 
 # ---- Parse flags -----------------------------------------------------------
 VERSION="latest"
-INSTALL_DIR="/usr/local/bin"
+INSTALL_DIR="${KEI_INSTALL_DEFAULT_DIR:-/usr/local/bin}"
 INSTALL_DIR_SPECIFIED=false
 TMP_DIR=""
 MODE="install"
@@ -177,6 +177,9 @@ run_uninstall() {
 }
 
 if [ "$MODE" = "uninstall" ]; then
+  if [ "$INSTALL_DIR_SPECIFIED" = false ] && [ ! -f "$INSTALL_DIR/$MANIFEST_NAME" ] && [ -f "$HOME/.local/bin/$MANIFEST_NAME" ]; then
+    INSTALL_DIR="$HOME/.local/bin"
+  fi
   run_uninstall
   exit 0
 fi
@@ -318,6 +321,28 @@ check_zsh_kei_alias() {
   fi
 }
 
+# Select the fallback before attempting to create a missing system directory.
+prepare_install_dir() {
+  if [ "$INSTALL_DIR_SPECIFIED" = false ] && { [ ! -d "$INSTALL_DIR" ] || [ ! -w "$INSTALL_DIR" ]; }; then
+    INSTALL_DIR="$HOME/.local/bin"
+    mkdir -p "$INSTALL_DIR"
+    case ":$PATH:" in
+      *":$INSTALL_DIR:"*) ;;
+      *)
+        case "${SHELL:-}" in */zsh) PATH_RC="$HOME/.zshrc" ;; *) PATH_RC="$HOME/.bashrc" ;; esac
+        echo "Add to $PATH_RC: export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2
+        ;;
+    esac
+  else
+    mkdir -p "$INSTALL_DIR"
+  fi
+  if ! touch "$INSTALL_DIR/.kei-write-test" 2>/dev/null; then
+    echo "Permission denied writing to $INSTALL_DIR. Re-run with sudo or choose a writable directory with -d." >&2
+    exit 1
+  fi
+  rm -f "$INSTALL_DIR/.kei-write-test"
+}
+
 # ---- Temporary directory ---------------------------------------------------
 if [ -z "${TMP_DIR:-}" ]; then
   TMP_DIR="$(mktemp -d)"
@@ -390,23 +415,7 @@ if [ "$MODE" = "install" ]; then
     exit 1
   fi
 
-  mkdir -p "$INSTALL_DIR"
-
-  # Check that INSTALL_DIR is writable; fall back to $HOME/.local/bin if
-  # the default directory is not writable and the user did not specify -d.
-  if ! touch "$INSTALL_DIR/.kei-write-test" 2>/dev/null; then
-    if [ "$INSTALL_DIR_SPECIFIED" = false ]; then
-      DEFAULT_INSTALL_DIR="$INSTALL_DIR"
-      INSTALL_DIR="$HOME/.local/bin"
-      mkdir -p "$INSTALL_DIR"
-      echo "Permission denied writing to $DEFAULT_INSTALL_DIR. Installing to $INSTALL_DIR instead." >&2
-      echo "Ensure $INSTALL_DIR is on your PATH." >&2
-    else
-      echo "Permission denied writing to $INSTALL_DIR. Re-run with sudo or choose a writable directory with -d." >&2
-      exit 1
-    fi
-  fi
-  rm -f "$INSTALL_DIR/.kei-write-test"
+  prepare_install_dir
 
   install -m 0755 "$BINARY" "$INSTALL_DIR/kei"
 
@@ -498,23 +507,7 @@ if [ "$MODE" = "proxy-only" ]; then
     exit 1
   fi
 
-  mkdir -p "$INSTALL_DIR"
-
-  # Check that INSTALL_DIR is writable; fall back to $HOME/.local/bin if
-  # the default directory is not writable and the user did not specify -d.
-  if ! touch "$INSTALL_DIR/.kei-write-test" 2>/dev/null; then
-    if [ "$INSTALL_DIR_SPECIFIED" = false ]; then
-      DEFAULT_INSTALL_DIR="$INSTALL_DIR"
-      INSTALL_DIR="$HOME/.local/bin"
-      mkdir -p "$INSTALL_DIR"
-      echo "Permission denied writing to $DEFAULT_INSTALL_DIR. Installing to $INSTALL_DIR instead." >&2
-      echo "Ensure $INSTALL_DIR is on your PATH." >&2
-    else
-      echo "Permission denied writing to $INSTALL_DIR. Re-run with sudo or choose a writable directory with -d." >&2
-      exit 1
-    fi
-  fi
-  rm -f "$INSTALL_DIR/.kei-write-test"
+  prepare_install_dir
 
   install -m 0755 "$PROXY_BINARY" "$INSTALL_DIR/kei-proxy"
   echo "Installed kei-proxy $PROXY_VERSION to $INSTALL_DIR/kei-proxy" >&2
