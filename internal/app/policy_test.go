@@ -636,3 +636,71 @@ func TestPoliciesImportPartialFailure(t *testing.T) {
 		t.Fatalf("stderr should mention failure: %q", stderr)
 	}
 }
+
+// A joined shell line comes back with one result per stage; the text output
+// lists every stage and names the one that decided the deny.
+func TestPolicyTestShellStages(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"pol-deny","reason_code":"policy_deny",` +
+			`"failing_stage":2,"stages":[` +
+			`{"index":1,"command":"git status","decision":"permit","decided_by":"pol-permit"},` +
+			`{"index":2,"command":"git push --force","decision":"deny","decided_by":"pol-deny","reason_code":"policy_deny"}]}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "autogroup:member", "shell:git status && git push --force")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{
+		"Decision: deny",
+		"Failing stage: 2",
+		"1  permit    git status  (pol-permit)",
+		"2  deny      git push --force  (pol-deny)",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// A line the runtime's shell parser refuses names the construct.
+func TestPolicyTestShellSyntaxCode(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"","reason_code":"unsupported_shell_syntax",` +
+			`"syntax_code":"unsupported_glob","hint":"Kei cannot safely expand globs."}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "autogroup:member", "shell:ls *.go")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "Shell syntax: unsupported_glob") {
+		t.Errorf("stdout missing the syntax code:\n%s", stdout)
+	}
+}
+
+// --json keeps the per-stage fields instead of dropping them.
+func TestPolicyTestJSONKeepsStages(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"pol-deny","failing_stage":2,"syntax_code":"",` +
+			`"stages":[{"index":1,"command":"git status","decision":"permit"},{"index":2,"command":"git push --force","decision":"deny"}]}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main", "--json",
+		"--as", "autogroup:member", "shell:git status && git push --force")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	var out struct {
+		FailingStage int `json:"failing_stage"`
+		Stages       []struct {
+			Index   int    `json:"index"`
+			Command string `json:"command"`
+		} `json:"stages"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("decode --json output: %v\n%s", err, stdout)
+	}
+	if out.FailingStage != 2 || len(out.Stages) != 2 || out.Stages[1].Command != "git push --force" {
+		t.Errorf("--json = %+v, want failing_stage 2 and both stages", out)
+	}
+}
