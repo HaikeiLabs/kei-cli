@@ -1081,7 +1081,9 @@ func TestHarnessSyncCheckFetchErrorExits2(t *testing.T) {
 	}
 }
 
-// RED: --manifest flag parsing and validation (Step 1 of HAI-683).
+// --manifest flag parsing and validation. Only kei.tool-manifest/v4 is
+// accepted; v2 and v3 are refused with a regenerate-as-v4 message and no
+// request is sent.
 func TestHarnessSyncManifestValidation(t *testing.T) {
 	manifestDir := t.TempDir()
 	writeFile := func(name, content string) string {
@@ -1091,16 +1093,28 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 		}
 		return p
 	}
-	validFile := writeFile("valid.json", `{"schema":"kei.tool-manifest/v2","tools":[{"name":"x","route":"x"}]}`)
+	validFile := writeFile("valid.json", `{"schema":"kei.tool-manifest/v4","tools":[{"name":"x","operation_class":"read"}]}`)
+	v2File := writeFile("v2.json", `{"schema":"kei.tool-manifest/v2","tools":[{"name":"x","route":"x"}]}`)
+	v3File := writeFile("v3.json", `{"schema":"kei.tool-manifest/v3","tools":[{"name":"x","operation_class":"read"}]}`)
+	noSchema := writeFile("noschema.json", `{"tools":[{"name":"x"}]}`)
+	unknownSchema := writeFile("unknown.json", `{"schema":"kei.tool-manifest/v9","tools":[{"name":"x"}]}`)
 	badJSON := writeFile("bad.json", `not json`)
-	emptyTools := writeFile("empty.json", `{"schema":"kei.tool-manifest/v2","tools":[]}`)
+	emptyTools := writeFile("empty.json", `{"schema":"kei.tool-manifest/v4","tools":[]}`)
 	nonexistent := filepath.Join(manifestDir, "nope.json")
 
+	// Fails the test if it is ever hit: refused schemas must send nothing.
+	mustNotRequest := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("no HTTP request expected, got: %s %s", r.Method, r.URL.Path)
+	}))
+	defer mustNotRequest.Close()
+	nowhereConfig := filepath.Join(t.TempDir(), "nonexistent-config.yaml")
+
 	tests := []struct {
-		name string
-		args []string
-		code int
-		want string // substring expected in stderr
+		name   string
+		args   []string
+		client *http.Client
+		code   int
+		want   string // substring expected in stderr
 	}{
 		{
 			name: "manifest without --harness",
@@ -1113,6 +1127,34 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 			args: []string{"--manifest", validFile, "--harness", "claude_code"},
 			code: 2,
 			want: "--manifest requires --harness custom",
+		},
+		{
+			name:   "manifest v2 refused, no request",
+			args:   []string{"--manifest", v2File, "--harness", "custom", "--config", nowhereConfig},
+			client: mustNotRequest.Client(),
+			code:   2,
+			want:   "kei.tool-manifest/v2 is no longer supported; regenerate the file as kei.tool-manifest/v4",
+		},
+		{
+			name:   "manifest v3 refused, no request",
+			args:   []string{"--manifest", v3File, "--harness", "custom", "--config", nowhereConfig},
+			client: mustNotRequest.Client(),
+			code:   2,
+			want:   "kei.tool-manifest/v3 is no longer supported; regenerate the file as kei.tool-manifest/v4",
+		},
+		{
+			name:   "manifest missing schema",
+			args:   []string{"--manifest", noSchema, "--harness", "custom", "--config", nowhereConfig},
+			client: mustNotRequest.Client(),
+			code:   2,
+			want:   "missing 'schema' field",
+		},
+		{
+			name:   "manifest unknown schema",
+			args:   []string{"--manifest", unknownSchema, "--harness", "custom", "--config", nowhereConfig},
+			client: mustNotRequest.Client(),
+			code:   2,
+			want:   "unsupported schema",
 		},
 		{
 			name: "manifest file not found",
@@ -1137,7 +1179,7 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := runHarnessSync(tc.args, &stdout, &stderr, nil, nil, harness.Default)
+			code := runHarnessSync(tc.args, &stdout, &stderr, tc.client, nil, harness.Default)
 			if code != tc.code {
 				t.Fatalf("exit=%d, want %d; stderr=%q", code, tc.code, stderr.String())
 			}
@@ -1148,10 +1190,9 @@ func TestHarnessSyncManifestValidation(t *testing.T) {
 	}
 }
 
-// RED: --dry-run with --manifest lists tools and makes no HTTP request (Step 2 of HAI-683).
-// Before implementation, this exits 1 because config loading runs and fails.
-// After implementation, it exits 0, lists tool names on stdout, and the httptest
-// server is never hit.
+// --dry-run with --manifest lists name (operation_class) for every tool and
+// makes no HTTP request. The v4 file carries object routes, which the dry run
+// never needs to decode beyond name and operation_class.
 func TestHarnessSyncManifestDryRun(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatalf("dry-run must not make HTTP request, got: %s %s", r.Method, r.URL.Path)
@@ -1160,7 +1201,7 @@ func TestHarnessSyncManifestDryRun(t *testing.T) {
 
 	home := t.TempDir()
 	manifestFile := filepath.Join(home, "tools.json")
-	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":"tool-a","route":"read"},{"name":"tool-b","route":"write"}]}`), 0600); err != nil {
+	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v4","sync_mode":"merge","tools":[{"name":"deepagents.glob","operation_class":"read","route":{"harness_executor":{"executor":"pedro-bots","registration":"deepagents.glob"}}},{"name":"deepagents.execute","operation_class":"write","route":{"harness_executor":{"executor":"pedro-bots","registration":"deepagents.execute"}}}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	// Point --config at a non-existent file so the test fails fast if
@@ -1180,8 +1221,8 @@ func TestHarnessSyncManifestDryRun(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("dry-run exit=%d; stderr=%q; want exit=0 with tool names on stdout", code, errStr)
 	}
-	if !strings.Contains(out, "tool-a") || !strings.Contains(out, "tool-b") {
-		t.Fatalf("stdout should list tools; got=%q", out)
+	if !strings.Contains(out, "deepagents.glob (read)") || !strings.Contains(out, "deepagents.execute (write)") {
+		t.Fatalf("stdout should list tools as name (operation_class); got=%q", out)
 	}
 	if !strings.Contains(out, "Would sync") {
 		t.Fatalf("stdout missing summary; got=%q", out)
@@ -1191,14 +1232,16 @@ func TestHarnessSyncManifestDryRun(t *testing.T) {
 	}
 }
 
-// RED/Step 3: --manifest with valid config PUTs to /api/v1/runtime/tools and
-// exits 0 on success. Before implementation, the code falls through to
-// syncHarnessBundle which hits the wrong endpoint.
+// --manifest with a valid config PUTs the v4 file byte for byte to
+// /api/v1/runtime/tools with the v4 Accept media type, and exits 0 when the
+// server acknowledges v4. sync_mode, object routes and enabled pass through
+// untouched because the file is never re-encoded.
 func TestHarnessSyncManifestSync(t *testing.T) {
 	const token = "my-secret-runtime-token"
-	manifestContent := `{"schema":"kei.tool-manifest/v2","tools":[{"name":"tool-a","route":"read"},{"name":"tool-b","route":"write"}]}`
+	manifestContent := `{"schema":"kei.tool-manifest/v4","sync_mode":"replace","tools":[{"name":"tool-a","operation_class":"read","route":{"harness_executor":{"executor":"pedro-bots","registration":"tool-a"}},"enabled":true}]}`
 
 	var gotBody []byte
+	var gotAccept string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPut {
 			t.Fatalf("method = %s, want PUT", r.Method)
@@ -1212,11 +1255,13 @@ func TestHarnessSyncManifestSync(t *testing.T) {
 		if got := r.Header.Get("Content-Type"); got != "application/json" {
 			t.Fatalf("Content-Type = %q, want application/json", got)
 		}
+		gotAccept = r.Header.Get("Accept")
 		var err error
 		gotBody, err = io.ReadAll(r.Body)
 		if err != nil {
 			t.Fatalf("read body: %v", err)
 		}
+		w.Header().Set("X-Kei-Tool-Manifest-Schema", "kei.tool-manifest/v4")
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
@@ -1254,24 +1299,11 @@ func TestHarnessSyncManifestSync(t *testing.T) {
 	if strings.Contains(out, token) || strings.Contains(errStr, token) {
 		t.Fatalf("token leaked in output\nstdout=%q\nstderr=%q", out, errStr)
 	}
-
-	// Verify the PUT body matches the manifest.
-	var sent struct {
-		Schema   string           `json:"schema"`
-		SyncMode string           `json:"sync_mode"`
-		Tools    []toolDefinition `json:"tools"`
+	if want := "application/vnd.kei.tool-manifest.v4+json"; gotAccept != want {
+		t.Errorf("Accept = %q, want %q", gotAccept, want)
 	}
-	if err := json.Unmarshal(gotBody, &sent); err != nil {
-		t.Fatalf("decode sent body: %v", err)
-	}
-	if sent.Schema != "kei.tool-manifest/v2" {
-		t.Errorf("schema = %q, want kei.tool-manifest/v2", sent.Schema)
-	}
-	if sent.SyncMode != "full" {
-		t.Errorf("sync_mode = %q, want full", sent.SyncMode)
-	}
-	if len(sent.Tools) != 2 || sent.Tools[0].Name != "tool-a" || sent.Tools[1].Name != "tool-b" {
-		t.Errorf("tools = %+v", sent.Tools)
+	if string(gotBody) != manifestContent {
+		t.Errorf("v4 body was not sent byte for byte\nwant=%s\ngot =%s", manifestContent, gotBody)
 	}
 }
 
@@ -1296,7 +1328,7 @@ func TestHarnessSyncManifestSync400(t *testing.T) {
 	}
 
 	manifestFile := filepath.Join(home, "tools.json")
-	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v2","tools":[{"name":"","route":"x"}]}`), 0600); err != nil {
+	if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v4","tools":[{"name":""}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1320,6 +1352,73 @@ func TestHarnessSyncManifestSync400(t *testing.T) {
 	}
 	if strings.Contains(out, token) || strings.Contains(errStr, token) {
 		t.Fatalf("token leaked in output\nstdout=%q\nstderr=%q", out, errStr)
+	}
+}
+
+// A 2xx is only a success when the server acknowledges kei.tool-manifest/v4
+// through the X-Kei-Tool-Manifest-Schema response header. A 2xx without that
+// header, or with any other value, exits 1 and is never retried.
+func TestHarnessSyncManifestSyncUnacknowledgedV4(t *testing.T) {
+	const token = "my-secret-runtime-token"
+	tests := []struct {
+		name        string
+		schemaReply string // value for X-Kei-Tool-Manifest-Schema, "" to omit
+		want        string // substring expected in stderr
+	}{
+		{name: "no schema header", schemaReply: "", want: "server did not acknowledge kei.tool-manifest/v4"},
+		{name: "wrong schema header", schemaReply: "kei.tool-manifest/v3", want: "server did not acknowledge kei.tool-manifest/v4"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if requests > 1 {
+					t.Fatalf("a failed acknowledgement must not be retried, got request %d", requests)
+				}
+				if tc.schemaReply != "" {
+					w.Header().Set("X-Kei-Tool-Manifest-Schema", tc.schemaReply)
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			home := t.TempDir()
+			configPath := filepath.Join(home, "config")
+			if err := saveRuntimeConfig(configPath, runtimeConfig{
+				ControlPlaneURL: server.URL,
+				RuntimeToken:    token,
+				HarnessURL:      "http://127.0.0.1:8088",
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			manifestFile := filepath.Join(home, "tools.json")
+			if err := os.WriteFile(manifestFile, []byte(`{"schema":"kei.tool-manifest/v4","tools":[{"name":"tool-a","operation_class":"read"}]}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			code := runHarnessSync([]string{
+				"--manifest", manifestFile,
+				"--harness", "custom",
+				"--config", configPath,
+			}, &stdout, &stderr, server.Client(), nil, harness.Default)
+
+			if code != 1 {
+				t.Fatalf("exit=%d, want 1; stderr=%q", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr=%q should contain %q", stderr.String(), tc.want)
+			}
+			if stdout.String() != "" {
+				t.Fatalf("stdout should be empty on error; got=%q", stdout.String())
+			}
+			if requests != 1 {
+				t.Fatalf("requests = %d, want exactly 1", requests)
+			}
+		})
 	}
 }
 
