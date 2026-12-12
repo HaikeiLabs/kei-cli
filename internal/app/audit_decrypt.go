@@ -55,7 +55,7 @@ func loadAgeIdentity(path string) (age.Identity, string, error) {
 // https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md
 func runAuditDecryptCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("audit", "decrypt", "Decrypt an audit record", stdout, stderr)
-	recordID := lc.fs.String("record", "", "audit record ID to decrypt")
+	recordID := lc.fs.String("record", "", "audit record to decrypt: its span ID, shown in the console record detail")
 	identityPath := lc.fs.String("identity", "", "path to age identity file (default ~/.config/kei/audit-identity.txt)")
 	outPath := lc.fs.String("out", "", "output file path")
 	toStdout := lc.fs.Bool("stdout", false, "print decrypted plaintext to stdout")
@@ -97,7 +97,7 @@ func runAuditDecryptCommand(args []string, stdout, stderr io.Writer, client *htt
 		return 1
 	}
 
-	target := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/auditRecords/" + url.PathEscape(*recordID)
+	target := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/audit-records/" + url.PathEscape(*recordID)
 	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "audit decrypt: %v\n", err)
