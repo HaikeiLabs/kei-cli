@@ -307,8 +307,8 @@ func TestPoliciesCreateRequiresFields(t *testing.T) {
 // the CLI sends that is not here is a 400 "invalid request body".
 // agent_id is deliberately absent: the catalog rejects it on these paths
 // (HAI-673), so a CLI that sent it would fail.
-// selector_v2 and update_mask are accepted by the catalog but the CLI does
-// not send them on create.
+// selector_v2 and update_mask are accepted by the catalog; the policy create
+// command sends selector_v2 for connector-bound tool and operation grants.
 type catalogPolicyBody struct {
 	Name        *string            `json:"name"`
 	Description *string            `json:"description"`
@@ -339,6 +339,66 @@ func policyCreatedResponse(w http.ResponseWriter, _ consoleRequest) {
 
 // Every create and update flag together must produce a body the catalog's
 // schema accepts.
+func TestPolicyCreateSupportsExactOperationAndResourceSelectors(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch {
+		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors":
+			_, _ = w.Write([]byte(`[{"id":"` + testConnectorID + `","name":"github"}]`))
+		case r.Method == http.MethodPost && r.Path == typedPoliciesPath():
+			decodeCatalogPolicyBody(t, r.Raw)
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"` + testPolicyID + `","name":"scoped"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	})
+	code, _, stderr := runPolicy(t, server, store, "", "create", "--workspace", "Main",
+		"--group", "autogroup:member", "--allow", "tool:github.create_fix_pr",
+		"--connector", testConnectorID, "--capability", "github.git.trees.create",
+		"--resource", "repos/HaikeiLabs/kei-console")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	var got map[string]any
+	for _, req := range fake.requests {
+		if req.Method == http.MethodPost && req.Path == typedPoliciesPath() {
+			got = req.Body
+		}
+	}
+	if got == nil {
+		t.Fatal("no policy create request")
+	}
+	selector := got["selector_v2"].(map[string]any)
+	for key, want := range map[string]any{
+		"tool": "github.create_fix_pr", "connector_id": testConnectorID,
+		"capability": "github.git.trees.create", "resource": "repos/HaikeiLabs/kei-console",
+	} {
+		if selector[key] != want {
+			t.Errorf("selector_v2[%q]=%v, want %v", key, selector[key], want)
+		}
+	}
+}
+
+func TestPolicyCreateRequiresCapabilityAndResourceTogetherWithConnector(t *testing.T) {
+	fake, server, store := newFakeConsole(t, failOnRequest(t))
+	for _, extra := range [][]string{
+		{"--connector", testConnectorID, "--capability", "github.git.trees.create"},
+		{"--connector", testConnectorID, "--resource", "repos/HaikeiLabs/kei-console"},
+		{"--capability", "github.git.trees.create", "--resource", "repos/HaikeiLabs/kei-console"},
+	} {
+		args := []string{"create", "--workspace", "Main", "--group", "autogroup:member", "--allow", "tool:github.create_fix_pr"}
+		args = append(args, extra...)
+		code, _, stderr := runPolicy(t, server, store, "", args...)
+		if code != 2 || stderr == "" {
+			t.Fatalf("args %v: exit=%d stderr=%q, want invalid usage", extra, code, stderr)
+		}
+	}
+	if fake.count() != 0 {
+		t.Fatal("invalid scoped policy create reached the console")
+	}
+}
+
 func TestPoliciesRequestBodiesMatchCatalogSchema(t *testing.T) {
 	fake, server, store := newFakeConsole(t, policyCreatedResponse)
 	code, _, stderr := runPolicies(t, server, store, "", "create", "--workspace", "Main",
