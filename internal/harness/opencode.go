@@ -1,11 +1,13 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -57,14 +59,16 @@ func opencodeConfigName() []string {
 	return []string{"opencode.json", "opencode.jsonc"}
 }
 
-// opencodeConfigPath resolves the OpenCode config file the way OpenCode does:
+// opencodeConfigPath resolves the OpenCode config file that sync edits.
+// OpenCode loads every config that exists, so whichever is picked is in force.
+// The first of these that exists wins:
 //  1. OPENCODE_CONFIG env var (explicit file path)
 //  2. $XDG_CONFIG_HOME/opencode/opencode.json(c)
 //  3. ~/.config/opencode/opencode.json(c)
 //  4. Project opencode.json(c) — walk up from cwd to the nearest git root
 //
-// It returns the path and whether that file exists. Only an existing config is
-// ever edited; when none exists the caller should hint rather than create one.
+// It returns the path and whether that file exists. When none exists the path
+// is the user opencode.json, which sync creates.
 func opencodeConfigPath(env Env) (string, bool) {
 	if path := env.getenv("OPENCODE_CONFIG"); path != "" {
 		return path, fileExists(path)
@@ -112,12 +116,30 @@ func opencodePluginPath(env Env) string {
 	return filepath.Join(opencodeConfigDir(env), "plugins", "kei-audit.js")
 }
 
-func (openCode) Targets(env Env) ([]Target, error) {
+// isOpenCodePlugin reports whether path is the audit plugin; every other
+// target is a config, whatever its name (OPENCODE_CONFIG names any file).
+func isOpenCodePlugin(path string) bool {
+	return strings.HasSuffix(path, filepath.Join("plugins", "kei-audit.js"))
+}
+
+// Targets are the resolved config, the audit plugin, and every config an
+// earlier sync wrote that still exists. The resolved config depends on the
+// working directory, so without the earlier ones a sync in another project
+// would leave their rules behind: never updated and never expired.
+func (o openCode) Targets(env Env) ([]Target, error) {
 	if _, err := env.home(); err != nil {
 		return nil, err
 	}
 	cfgPath, _ := opencodeConfigPath(env)
-	return fileTargets(cfgPath, opencodePluginPath(env)), nil
+	paths := []string{cfgPath, opencodePluginPath(env)}
+	var earlier []string
+	for path := range readLedger(ledgerPath(env, o.Kind())).Files {
+		if !isOpenCodePlugin(path) && path != cfgPath && fileExists(path) {
+			earlier = append(earlier, path)
+		}
+	}
+	slices.Sort(earlier)
+	return fileTargets(append(paths, earlier...)...), nil
 }
 
 func (openCode) Render(b Bundle) (Rendered, error) { return render(openCodeSyntax, "", b) }
@@ -126,10 +148,15 @@ func (o openCode) Apply(_ context.Context, r Rendered, opts ApplyOpts) (Result, 
 	// Capture whether the config existed before sync, since the sync creates
 	// it when missing.
 	cfgPath, hadConfig := opencodeConfigPath(opts.Env)
+	commented, err := o.commentedConfigs(opts.Env)
+	if err != nil {
+		return Result{}, err
+	}
 	result, err := applyFiles(o, r, opts)
 	if err != nil {
 		return Result{}, err
 	}
+	result.Warnings = append(result.Warnings, commentWarnings(commented, r, opts.DryRun)...)
 	if _, err := opts.Env.home(); err == nil {
 		path, _ := opencodeConfigPath(opts.Env)
 		config, _ := os.ReadFile(path)
@@ -147,10 +174,52 @@ func (o openCode) Apply(_ context.Context, r Rendered, opts ApplyOpts) (Result, 
 	return result, nil
 }
 
+// commentedConfigs returns the content of each target config that has
+// comments, keyed by path.
+func (o openCode) commentedConfigs(env Env) (map[string][]byte, error) {
+	targets, err := o.Targets(env)
+	if err != nil {
+		return nil, err
+	}
+	commented := map[string][]byte{}
+	for _, target := range targets {
+		if isOpenCodePlugin(target.Path) {
+			continue
+		}
+		// applyFiles reports a config it cannot read.
+		cfg, _ := os.ReadFile(target.Path)
+		if _, hadComments := jsoncToJSON(cfg); hadComments {
+			commented[target.Path] = cfg
+		}
+	}
+	return commented, nil
+}
+
+// commentWarnings names each config in commented whose comments the sync
+// dropped, or on a dry run would drop. Sync rewrites a config as plain JSON,
+// so it cannot keep them; a config it did not change still has them.
+func commentWarnings(commented map[string][]byte, r Rendered, dryRun bool) []string {
+	var warnings []string
+	for path, before := range commented {
+		if dryRun {
+			if len(r.Allows)+len(r.Denies)+len(r.MCPConnectors) > 0 {
+				warnings = append(warnings, fmt.Sprintf("Warning: OpenCode: sync would remove the comments in %s.", path))
+			}
+			continue
+		}
+		if after, err := os.ReadFile(path); err == nil && !bytes.Equal(before, after) {
+			warnings = append(warnings, fmt.Sprintf("Warning: OpenCode: sync removed the comments in %s. The commented version is in %s%s<time> until a later sync changes the file again.", path, path, backupSuffix))
+		}
+	}
+	slices.Sort(warnings)
+	return warnings
+}
+
 // opencodeNonPrompting reports whether opencode.json lets OpenCode run
 // unmatched commands without asking.
 func opencodeNonPrompting(config []byte) bool {
 	var root map[string]any
+	config, _ = jsoncToJSON(config)
 	_ = json.Unmarshal(config, &root)
 	if permission, ok := root["permission"].(map[string]any); ok {
 		mode, _ := permission["*"].(string)
@@ -213,12 +282,12 @@ func (openCode) HookSpec(env Env) *HookSpec {
 }
 
 func (openCode) renderFile(path string, cfg []byte, r Rendered) ([]byte, []string, []string, error) {
-	if !strings.HasSuffix(path, filepath.Join("opencode", "opencode.json")) {
+	if isOpenCodePlugin(path) {
 		return cfg, nil, nil, nil
 	}
 	out, err := mergeOpenCodePermissions(cfg, r.Allows, r.Denies)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, fmt.Errorf("write OpenCode rules into %s: %w", path, err)
 	}
 	present := opencodePresent(cfg)
 	return out, filterAbsent(present, r.Allows), filterAbsent(present, r.Denies), nil
@@ -227,6 +296,7 @@ func (openCode) renderFile(path string, cfg []byte, r Rendered) ([]byte, []strin
 // opencodePresent returns the patterns already in permission.bash.
 func opencodePresent(cfg []byte) map[string]bool {
 	var root map[string]any
+	cfg, _ = jsoncToJSON(cfg)
 	_ = json.Unmarshal(cfg, &root)
 	present := map[string]bool{}
 	if p, ok := root["permission"].(map[string]any); ok {
@@ -240,7 +310,7 @@ func opencodePresent(cfg []byte) map[string]bool {
 }
 
 func (openCode) missingEntries(path string, cfg []byte, allows, denies []string) ([]string, []string) {
-	if !strings.HasSuffix(path, filepath.Join("opencode", "opencode.json")) {
+	if isOpenCodePlugin(path) {
 		return nil, nil
 	}
 	var root struct {
@@ -250,6 +320,7 @@ func (openCode) missingEntries(path string, cfg []byte, allows, denies []string)
 			External map[string]any `json:"external_directory"`
 		} `json:"permission"`
 	}
+	cfg, _ = jsoncToJSON(cfg)
 	_ = json.Unmarshal(cfg, &root)
 	inForce := func(entry, decision string) bool {
 		switch {
@@ -281,6 +352,11 @@ func (openCode) missingEntries(path string, cfg []byte, allows, denies []string)
 }
 
 func mergeOpenCodePermissions(cfg []byte, allows, denies []string) ([]byte, error) {
+	if len(allows)+len(denies) > 0 {
+		// With nothing to merge the config is kept as is, comments included.
+		cfg, _ = jsoncToJSON(cfg)
+		cfg = bytes.TrimSpace(cfg)
+	}
 	root, keep, err := permissionRoot(cfg, allows, denies, "permission")
 	if err != nil || keep != nil {
 		return keep, err
@@ -357,7 +433,11 @@ func (openCode) removeManaged(config []byte, allows, denies []string) ([]byte, e
 	if len(allows) == 0 && len(denies) == 0 {
 		return config, nil
 	}
-	root, err := parseTopLevel(config, map[string]bool{"permission": true})
+	plain, _ := jsoncToJSON(config)
+	if len(bytes.TrimSpace(plain)) == 0 {
+		return config, nil
+	}
+	root, err := parseTopLevel(plain, map[string]bool{"permission": true})
 	if err != nil {
 		return nil, err
 	}
@@ -394,7 +474,7 @@ func (openCode) removeManaged(config []byte, allows, denies []string) ([]byte, e
 func (openCode) mergeHook(_, spec []byte) ([]byte, error) { return spec, nil }
 
 func (openCode) ownsFile(path string) bool {
-	return strings.HasSuffix(path, filepath.Join("opencode", "plugins", "kei-audit.js"))
+	return isOpenCodePlugin(path)
 }
 
 func (openCode) ImportRules(env Env, path string) ([]Rule, error) {
@@ -470,6 +550,7 @@ func (openCode) mcpConfigPath(env Env) string {
 // mergeMCPServers renders each server as an enabled remote server at its
 // upstream URL, with auth by environment-variable reference (ADR-039).
 func (openCode) mergeMCPServers(cfg []byte, remove []string, servers []mcpServer) ([]byte, []string, []string, error) {
+	cfg, _ = jsoncToJSON(cfg)
 	return mergeMCPServersJSON(cfg, "mcp", remove, servers, func(s mcpServer) *orderedObject {
 		return orderedEntry("type", "remote", "url", s.URL, "enabled", true, "headers", orderedEntry("Authorization", "Bearer {env:"+s.AuthEnvVar+"}"))
 	})
