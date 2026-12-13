@@ -126,6 +126,7 @@ type createPolicySelectorV2 struct {
 	Source      string `json:"source,omitempty"`
 	ConnectorID string `json:"connector_id,omitempty"`
 	Capability  string `json:"capability,omitempty"`
+	Resource    string `json:"resource,omitempty"`
 }
 
 type updatePolicyRequest struct {
@@ -666,6 +667,8 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 	deny := lc.fs.String("deny", "", "target to deny")
 	connectorFlag := lc.fs.String("connector", "", "with --allow tool:NAME: connector (ID or name) whose credential the tool may receive")
 	noConnector := lc.fs.Bool("no-connector", false, "with --allow tool:NAME: grant the tool without connector credentials")
+	capability := lc.fs.String("capability", "", "with --connector: exact connector operation this tool may use")
+	resource := lc.fs.String("resource", "", "with --capability: exact opaque resource string this operation may target")
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -693,13 +696,17 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 		return 2
 	}
 	tool, isToolGrant := toolGrantName(target, effect)
-	if *connectorFlag != "" || *noConnector {
+	if *connectorFlag != "" || *noConnector || *capability != "" || *resource != "" {
 		if !isToolGrant {
-			fmt.Fprintln(stderr, "policy create: --connector and --no-connector apply only to --allow tool:NAME")
+			fmt.Fprintln(stderr, "policy create: --connector, --no-connector, --capability, and --resource apply only to --allow tool:NAME")
 			return 2
 		}
 		if *connectorFlag != "" && *noConnector {
 			fmt.Fprintln(stderr, "policy create: --connector and --no-connector cannot be used together")
+			return 2
+		}
+		if (*capability != "" || *resource != "") && (*connectorFlag == "" || *noConnector || *capability == "" || *resource == "") {
+			fmt.Fprintln(stderr, "policy create: --capability and --resource must be supplied together with --connector")
 			return 2
 		}
 	}
@@ -728,6 +735,10 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 		}
 		if chosen != nil {
 			request.SelectorV2 = &createPolicySelectorV2{Tool: tool, ConnectorID: chosen.ID}
+			if *capability != "" {
+				request.SelectorV2.Capability = *capability
+				request.SelectorV2.Resource = *resource
+			}
 		}
 	}
 	payload, err := session.do(http.MethodPost, "", request, nil)
@@ -752,12 +763,15 @@ const policyCreateSummary = `Create a standing rule
 A tool permit can name the connector whose credential the tool may receive.
 Kei releases a connector credential only to a permit that names that
 connector; without one the tool call is allowed but gets no credential.
-When the workspace has exactly one connector it is used by default.
+When the workspace has exactly one connector it is used by default. Use
+--capability and --resource with --connector to scope one harness-tool
+operation to one exact opaque resource string.
 
 Examples:
   kei policy create --workspace Main --group Engineering --deny 'path:*.env'
   kei policy create --workspace Main --group db-readers --allow tool:mysql_query --connector mysql-seed
-  kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector`
+  kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector
+  kei policy create --workspace Main --group autogroup:member --allow tool:github.create_fix_pr --connector github --capability github.git.trees.create --resource repos/HaikeiLabs/kei-console`
 
 const connectorCredentialWarning = "This tool will not receive connector credentials"
 
