@@ -28,26 +28,29 @@ func opencodeSyncServer(t *testing.T) *httptest.Server {
 	return server
 }
 
-// A deny policy must reach whichever config OpenCode loads: a project-level
-// opencode.json(c), a user opencode.jsonc, or the user opencode.json that sync
-// creates when there is no config.
+// Sync writes Kei rules into the user config only: a project opencode.json(c)
+// is never written, and when one exists sync warns that it can override the
+// user config. A user opencode.jsonc is written in place; the user
+// opencode.json is created when there is no config.
 func TestHarnessSyncOpencodeWritesRulesIntoLoadedConfig(t *testing.T) {
 	const userJSON = "home/.config/opencode/opencode.json"
 	const plain = `{"model":"a/b"}`
 	const commented = "{\n  // https://example.com is not a comment inside a string\n  \"model\": \"a//b\", /* keep */\n}\n"
 	cases := []struct {
-		name   string
-		config string // existing config, relative to the root; empty for none
-		body   string
-		want   string // config that must hold the rules
-		model  string // the user's own setting, which must survive
-		warn   bool   // the comments cannot be kept
+		name        string
+		config      string // existing user config, relative to the root; empty for none
+		project     string // existing project config, relative to the root; empty for none
+		body        string
+		want        string // config that must hold the rules
+		model       string // the user's own setting, which must survive
+		warn        bool   // the comments cannot be kept
+		projectWarn bool   // the project config is named in a warning
 	}{
-		{name: "project opencode.json only", config: "project/opencode.json", body: plain, want: "project/opencode.json", model: "a/b"},
 		{name: "user opencode.jsonc only", config: "home/.config/opencode/opencode.jsonc", body: commented, want: "home/.config/opencode/opencode.jsonc", model: "a//b", warn: true},
-		{name: "project opencode.jsonc only", config: "project/opencode.jsonc", body: commented, want: "project/opencode.jsonc", model: "a//b", warn: true},
-		{name: "project opencode.jsonc without comments", config: "project/opencode.jsonc", body: plain, want: "project/opencode.jsonc", model: "a/b"},
 		{name: "none creates user opencode.json", want: userJSON},
+		{name: "project opencode.json only", project: "project/opencode.json", body: plain, want: userJSON, projectWarn: true},
+		{name: "project opencode.jsonc only", project: "project/opencode.jsonc", body: commented, want: userJSON, projectWarn: true},
+		{name: "user and project opencode.json", config: userJSON, project: "project/opencode.json", body: plain, want: userJSON, model: "a/b", projectWarn: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -58,8 +61,11 @@ func TestHarnessSyncOpencodeWritesRulesIntoLoadedConfig(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.config != "" {
-				path := filepath.Join(root, tc.config)
+			for _, config := range []string{tc.config, tc.project} {
+				if config == "" {
+					continue
+				}
+				path := filepath.Join(root, config)
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 					t.Fatal(err)
 				}
@@ -105,6 +111,31 @@ func TestHarnessSyncOpencodeWritesRulesIntoLoadedConfig(t *testing.T) {
 				}
 			}
 
+			// The project config is never written; sync prints exactly one
+			// warning naming it.
+			if tc.project != "" {
+				projectPath := filepath.Join(root, tc.project)
+				projectData, err := os.ReadFile(projectPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(projectData) != tc.body {
+					t.Errorf("sync rewrote %s:\n%s", tc.project, projectData)
+				}
+				named := 0
+				for _, line := range strings.Split(stderr.String(), "\n") {
+					if strings.Contains(line, projectPath) {
+						named++
+					}
+				}
+				if named != 1 || !tc.projectWarn {
+					t.Errorf("project warning: %d lines name %s, want exactly one; stderr=%q", named, tc.project, stderr.String())
+				}
+				if tc.projectWarn && (!strings.Contains(stderr.String(), "Kei rules live in") || !strings.Contains(stderr.String(), "override")) {
+					t.Errorf("project warning does not say the rules live in the user config and a project file can override them; stderr=%q", stderr.String())
+				}
+			}
+
 			// The drift check must see the same file, or a bundle refresher
 			// would never notice that the rules were removed.
 			stdout.Reset()
@@ -122,10 +153,13 @@ func TestHarnessSyncOpencodeWritesRulesIntoLoadedConfig(t *testing.T) {
 	}
 }
 
-// A config that cannot be parsed is left alone, and the error names it.
+// A user config that cannot be parsed is left alone, and the error names it.
 func TestHarnessSyncOpencodeNamesUnparsableConfig(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "opencode.json")
+	path := filepath.Join(root, "home", ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(path, []byte(`{"model": `), 0o600); err != nil {
 		t.Fatal(err)
 	}

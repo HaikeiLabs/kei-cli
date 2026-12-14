@@ -63,8 +63,8 @@ func TestOpencodeRenderPreservesUserCatchAll(t *testing.T) {
 	}
 }
 
-// TestOpencodeConfigPath verifies that opencodeConfigPath resolves configs in
-// the correct XDG-aware order.
+// TestOpencodeConfigPath verifies that opencodeConfigPath resolves user
+// configs in the correct XDG-aware order and ignores project configs.
 func TestOpencodeConfigPath(t *testing.T) {
 	type env struct{ name, value string }
 
@@ -132,46 +132,29 @@ func TestOpencodeConfigPath(t *testing.T) {
 			wantExists: true,
 		},
 		{
-			name:       "project level opencode.json",
+			name:       "project opencode.json is ignored",
 			envs:       []env{},
 			dirs:       []string{"project"},
 			files:      []string{"project/opencode.json"},
 			chdir:      "project",
-			wantPath:   "project/opencode.json",
-			wantExists: true,
-		},
-		{
-			name:       "project level opencode.jsonc",
-			envs:       []env{},
-			dirs:       []string{"project"},
-			files:      []string{"project/opencode.jsonc"},
-			chdir:      "project",
-			wantPath:   "project/opencode.jsonc",
-			wantExists: true,
-		},
-		{
-			name:       "project walk-up to git root",
-			envs:       []env{},
-			dirs:       []string{"repo/subdir"},
-			files:      []string{"repo/opencode.json"},
-			chdir:      "repo/subdir",
-			wantPath:   "repo/opencode.json",
-			wantExists: true,
-		},
-		{
-			name:       "project stops at git root",
-			envs:       []env{},
-			dirs:       []string{"repo/subdir", "parent", "repo/.git"},
-			files:      []string{"parent/opencode.json"},
-			chdir:      "repo/subdir",
 			wantPath:   "",
 			wantExists: false,
 		},
 		{
-			name:       "project stops at filesystem root",
+			name:       "project opencode.jsonc is ignored",
 			envs:       []env{},
-			dirs:       []string{"subdir"},
-			chdir:      "subdir",
+			dirs:       []string{"project"},
+			files:      []string{"project/opencode.jsonc"},
+			chdir:      "project",
+			wantPath:   "",
+			wantExists: false,
+		},
+		{
+			name:       "project walk-up is ignored",
+			envs:       []env{},
+			dirs:       []string{"repo/subdir"},
+			files:      []string{"repo/opencode.json"},
+			chdir:      "repo/subdir",
 			wantPath:   "",
 			wantExists: false,
 		},
@@ -206,13 +189,13 @@ func TestOpencodeConfigPath(t *testing.T) {
 			wantExists: false,
 		},
 		{
-			name:       "project config found when XDG and HOME have none",
+			name:       "project config is ignored when XDG and HOME have none",
 			envs:       []env{{"XDG_CONFIG_HOME", "xdgconf"}},
 			dirs:       []string{"xdgconf/opencode", "project"},
 			files:      []string{"project/opencode.json"},
 			chdir:      "project",
-			wantPath:   "project/opencode.json",
-			wantExists: true,
+			wantPath:   "xdgconf/opencode/opencode.json",
+			wantExists: false,
 		},
 	}
 
