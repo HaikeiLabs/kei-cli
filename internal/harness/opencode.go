@@ -27,7 +27,7 @@ func (openCode) ImportName() string  { return "opencode" }
 func (openCode) displayName() string { return "OpenCode" }
 
 // Detect counts OpenCode as installed when its global config dir exists or a
-// config file is resolvable (OPENCODE_CONFIG / XDG_CONFIG_HOME / global / project).
+// user config file is resolvable (OPENCODE_CONFIG / XDG_CONFIG_HOME / global).
 func (openCode) Detect(env Env) bool {
 	if _, err := env.home(); err != nil {
 		return false
@@ -59,13 +59,13 @@ func opencodeConfigName() []string {
 	return []string{"opencode.json", "opencode.jsonc"}
 }
 
-// opencodeConfigPath resolves the OpenCode config file that sync edits.
-// OpenCode loads every config that exists, so whichever is picked is in force.
-// The first of these that exists wins:
+// opencodeConfigPath resolves the user OpenCode config file that sync edits.
+// OpenCode also loads a project opencode.json(c), but Kei rules go to the
+// user config only (owner decision 2026-12-14); Apply warns when a project
+// config exists. The first of these that exists wins:
 //  1. OPENCODE_CONFIG env var (explicit file path)
 //  2. $XDG_CONFIG_HOME/opencode/opencode.json(c)
 //  3. ~/.config/opencode/opencode.json(c)
-//  4. Project opencode.json(c) — walk up from cwd to the nearest git root
 //
 // It returns the path and whether that file exists. When none exists the path
 // is the user opencode.json, which sync creates.
@@ -86,30 +86,39 @@ func opencodeConfigPath(env Env) (string, bool) {
 			return p, true
 		}
 	}
-	if cwd, err := env.getwd(); err == nil {
-		dir := cwd
-		for {
-			for _, name := range opencodeConfigName() {
-				if p := filepath.Join(dir, name); fileExists(p) {
-					return p, true
-				}
-			}
-			if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-				break
-			}
-			parent := filepath.Dir(dir)
-			if parent == dir {
-				break
-			}
-			dir = parent
-		}
-	}
 	// Return the default global path even when it doesn't exist, so the caller
 	// has something to hint about.
 	if xdg := env.XDGConfigHome(); xdg != "" {
 		return filepath.Join(xdg, "opencode", "opencode.json"), false
 	}
 	return filepath.Join(home, ".config", "opencode", "opencode.json"), false
+}
+
+// opencodeProjectConfigPath reports the project opencode.json(c) OpenCode
+// loads from cwd, walking up to the nearest git root. Kei rules never go
+// there; Apply warns when one exists because it can override the user config.
+func opencodeProjectConfigPath(env Env) (string, bool) {
+	cwd, err := env.getwd()
+	if err != nil {
+		return "", false
+	}
+	dir := cwd
+	for {
+		for _, name := range opencodeConfigName() {
+			if p := filepath.Join(dir, name); fileExists(p) {
+				return p, true
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", false
 }
 
 func opencodePluginPath(env Env) string {
@@ -122,24 +131,15 @@ func isOpenCodePlugin(path string) bool {
 	return strings.HasSuffix(path, filepath.Join("plugins", "kei-audit.js"))
 }
 
-// Targets are the resolved config, the audit plugin, and every config an
-// earlier sync wrote that still exists. The resolved config depends on the
-// working directory, so without the earlier ones a sync in another project
-// would leave their rules behind: never updated and never expired.
+// Targets are the resolved user config and the audit plugin. Kei rules go to
+// the user config only; a project opencode.json(c) is never written, and Apply
+// warns when one exists (owner decision 2026-12-14).
 func (o openCode) Targets(env Env) ([]Target, error) {
 	if _, err := env.home(); err != nil {
 		return nil, err
 	}
 	cfgPath, _ := opencodeConfigPath(env)
-	paths := []string{cfgPath, opencodePluginPath(env)}
-	var earlier []string
-	for path := range readLedger(ledgerPath(env, o.Kind())).Files {
-		if !isOpenCodePlugin(path) && path != cfgPath && fileExists(path) {
-			earlier = append(earlier, path)
-		}
-	}
-	slices.Sort(earlier)
-	return fileTargets(append(paths, earlier...)...), nil
+	return fileTargets(cfgPath, opencodePluginPath(env)), nil
 }
 
 func (openCode) Render(b Bundle) (Rendered, error) { return render(openCodeSyntax, "", b) }
@@ -157,6 +157,9 @@ func (o openCode) Apply(_ context.Context, r Rendered, opts ApplyOpts) (Result, 
 		return Result{}, err
 	}
 	result.Warnings = append(result.Warnings, commentWarnings(commented, r, opts.DryRun)...)
+	if project, ok := opencodeProjectConfigPath(opts.Env); ok && project != cfgPath {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("Warning: OpenCode: Kei rules live in %s; %s is loaded later and can override them.", cfgPath, project))
+	}
 	if _, err := opts.Env.home(); err == nil {
 		path, _ := opencodeConfigPath(opts.Env)
 		config, _ := os.ReadFile(path)
