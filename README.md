@@ -100,6 +100,13 @@ the latest release (and the kei-proxy that release bundles), and the
 stale-process checks end with `run kei upgrade (it restarts installed services)
 or restart the process`.
 
+`kei upgrade` never updates the Pi extension (kei-lime-pi). When Pi has it
+installed at user scope, `kei doctor` reads its version from Pi's package
+directory and warns when it is older than 0.1.5, the first version whose tool
+calls the console counts, with the fix
+`pi update git:github.com/HaikeiLabs/kei-lime-pi`. Restart open Pi sessions
+afterwards. Without Pi, or without the extension, the check prints nothing.
+
 #### Runtime update inspection and notice
 
 `kei runtime update inspect` reads the authenticated runtime's desired proxy

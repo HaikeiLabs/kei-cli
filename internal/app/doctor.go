@@ -88,9 +88,12 @@ type doctorProbes struct {
 	// credentialStore loads the CLI bearer token; the default &tokenStore{}
 	// reads the OS keychain and falls back to ~/.config/kei/tokens/.
 	credentialStore credentialStore
-	configPath          string
-	harnessEnv          harness.Env
-	registry            *harness.Registry
+	// getenv reads the environment; the Pi extension check uses it to find
+	// Pi's agent dir (PI_CODING_AGENT_DIR). nil reads as an empty value.
+	getenv     func(string) string
+	configPath string
+	harnessEnv harness.Env
+	registry   *harness.Registry
 }
 
 func defaultDoctorProbes() (doctorProbes, error) {
@@ -123,6 +126,7 @@ func defaultDoctorProbes() (doctorProbes, error) {
 		registry:            harness.Default,
 		heartbeatFromServer: defaultHeartbeatFromServer,
 		credentialStore:     &tokenStore{},
+		getenv:              os.Getenv,
 	}, nil
 }
 
@@ -278,6 +282,9 @@ func runDoctor(p doctorProbes, stdout io.Writer) int {
 	results = append(results, checkStaleServeProcess(p))
 	results = append(results, checkUpgradeAvailable(p))
 	results = append(results, checkHarnessHooks(p)...)
+	if r, ok := checkPiExtension(p); ok {
+		results = append(results, r)
+	}
 	results = append(results, checkPolicyBundle(p))
 	code := 0
 	for _, r := range results {
