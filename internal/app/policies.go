@@ -584,6 +584,7 @@ func runPoliciesCreate(args []string, stdout, stderr io.Writer, client *http.Cli
 	lc.fs.Int("priority", 0, "deprecated and ignored: deny always wins")
 	description := lc.fs.String("description", "", "policy description")
 	lc.fs.String("agent-id", "", "deprecated and ignored: add the agent to a group instead")
+	yesFlag(lc.fs) // accepted for symmetry with the other mutating commands; create has no prompt to skip
 	jsonOutput := jsonFlag(lc.fs)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
@@ -669,6 +670,7 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 	noConnector := lc.fs.Bool("no-connector", false, "with --allow tool:NAME: grant the tool without connector credentials")
 	capability := lc.fs.String("capability", "", "with --connector: exact connector operation this tool may use")
 	resource := lc.fs.String("resource", "", "with --capability: exact opaque resource string this operation may target")
+	yesFlag(lc.fs) // accepted for symmetry with the other mutating commands; create has no prompt to skip
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -867,6 +869,10 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 	resourceID := lc.fs.String("resource-id", "", "with --connector: the exact resource the call touches")
 	toolArgs := lc.fs.String("tool-args", "", "with a connector tool target: JSON object of tool arguments, e.g. '{\"title\":\"Fix login\"}'")
 	jsonOutput := jsonFlag(lc.fs)
+	// Flags may come before or after the positional target; the flag package
+	// stops at the first positional argument, so move the flags to the front
+	// first (HAI-1442).
+	args = reorderInterspersedArgs(lc.fs, args)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -920,6 +926,9 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 	payload, err := session.request(http.MethodPost, endpoint, body)
 	if err != nil {
 		fmt.Fprintf(stderr, "policy test: %v\n", err)
+		if strings.HasPrefix(*as, "sp:") && strings.Contains(err.Error(), "not enabled in this organization and workspace") {
+			fmt.Fprintln(stderr, "Hint: bind the service principal first: kei service-principals bind NAME --installation ID --agent ID --workspace WORKSPACE")
+		}
 		return 1
 	}
 	var result struct {
