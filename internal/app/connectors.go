@@ -638,7 +638,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 	provider := contract.Provider(current.Provider)
 	opaqueRef := current.CredentialSource == string(contract.CredentialSourceOpaqueRef)
 	field, hasSecret := connectorSecretField(provider, contract.AccountModel(current.AccountModel))
-	if _, builtIn := setup.SetupSchemaFor(provider); opaqueRef && !builtIn && !*keepSecret {
+	if opaqueRef && catalogSourcedProvider(provider) && !*keepSecret {
 		if field, err = session.catalogSecretField(provider); err != nil {
 			return fail(fmt.Errorf("%w; to reactivate without replacing the secret, pass --keep-secret", err))
 		}
@@ -1368,11 +1368,20 @@ func readSecretField(field setup.SetupField, reader *bufio.Reader, stdin io.Read
 	return secret, nil
 }
 
+// catalogSourcedProvider reports whether the CLI sets a provider up from the
+// catalog (HAI-493) rather than as one of its own offered providers. It is
+// decided by offeredConnectorProviders, the list create uses, and not by
+// setup.SetupSchemaFor: the connector contracts add setup schemas for catalog
+// providers too (postgres since v0.22.0), and that must not reroute them.
+func catalogSourcedProvider(provider contract.Provider) bool {
+	return !slices.Contains(offeredConnectorProviders, provider)
+}
+
 // catalogSecretFieldForGet is the secret field of a provider the CLI knows
-// only from the catalog. Built-in providers, and any catalog lookup failure,
+// only from the catalog. Offered providers, and any catalog lookup failure,
 // report none, so get's output for them is unchanged.
 func catalogSecretFieldForGet(session *connectorSession, provider contract.Provider) (setup.SetupField, bool) {
-	if _, builtIn := setup.SetupSchemaFor(provider); builtIn {
+	if !catalogSourcedProvider(provider) {
 		return setup.SetupField{}, false
 	}
 	field, err := session.catalogSecretField(provider)
