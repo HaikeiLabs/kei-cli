@@ -426,6 +426,7 @@ func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	agentID := lc.fs.String("agent", "", "Kei agent ID")
 	displayName := lc.fs.String("name", "", "installation name")
 	workspace := workspaceFlag(lc.fs)
+	jsonOutput := jsonFlag(lc.fs)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -458,7 +459,23 @@ func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 		fmt.Fprintf(stderr, "bot init failed: %v\n", err)
 		return 1
 	}
-	_ = json.NewEncoder(stdout).Encode(map[string]string{"installation_id": installation.ID})
+	command := "kei bot credential --installation " + installation.ID
+	if *workspace != "" {
+		workspaceArg := *workspace
+		if strings.ContainsAny(workspaceArg, " \t\n'\"$`\\;|&<>()*?![]{}") {
+			workspaceArg = wid
+		}
+		command += " --workspace " + workspaceArg
+	}
+	next := "This installation has no agent yet. Next: " + command + " | <your secret manager>  (creates its default agent)"
+	if *agentID != "" {
+		next = "Next: " + command + " | <your secret manager>"
+	}
+	if *jsonOutput {
+		_ = json.NewEncoder(stdout).Encode(map[string]string{"installation_id": installation.ID, "next_step": next})
+	} else {
+		fmt.Fprintf(stdout, "installation ID: %s\n%s\n", installation.ID, next)
+	}
 	return 0
 }
 
