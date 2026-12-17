@@ -640,7 +640,7 @@ func TestPolicyCommandDispatch(t *testing.T) {
 func TestPolicyUsageListedInHelp(t *testing.T) {
 	var stdout bytes.Buffer
 	PrintUsage(&stdout)
-	if !strings.Contains(stdout.String(), "kei policy list|get|create|delete|test|migration-report") {
+	if !strings.Contains(stdout.String(), "kei policy list|get|create|update|delete|test|explain|file|migration-report") {
 		t.Fatalf("usage missing policy migration-report:\n%s", stdout.String())
 	}
 }

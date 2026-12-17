@@ -264,7 +264,7 @@ func (s *policySession) request(method, endpoint string, body any) ([]byte, erro
 		return nil, withCLIUpgradeHint(s.client, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, withCLIUpgradeHint(s.client, fmt.Errorf("%s (HTTP %d)", policyErrorMessage(payload), resp.StatusCode))
+		return nil, withCLIUpgradeHint(s.client, &policyHTTPError{Status: resp.StatusCode, Message: policyErrorMessage(payload)})
 	}
 	return payload, nil
 }
@@ -279,8 +279,11 @@ var policyGroup = commandGroup{
 		{name: "list", summary: "List policies"},
 		{name: "get", summary: "Get a policy by ID"},
 		{name: "create", summary: "Create a policy"},
+		{name: "update", summary: "Update a policy's target, effect or enabled state"},
 		{name: "delete", summary: "Delete a policy"},
 		{name: "test", summary: "Test what Kei decides for a call"},
+		{name: "explain", summary: "Explain which rule decides a call"},
+		{name: "file", summary: "Print the workspace's policies as a HuJSON file"},
 		{name: "migration-report", summary: "Show ADR-038 policy migration report (dry run)"},
 	},
 }
@@ -299,8 +302,14 @@ func runPolicyCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 		return runPolicyCreate(rest, stdout, stderr, client, store)
 	case "delete":
 		return runPoliciesDelete("policy", rest, stdout, stderr, client, store)
+	case "update":
+		return runPolicyUpdate(rest, stdout, stderr, client, store)
 	case "test":
 		return runPolicyTest(rest, stdout, stderr, client, store)
+	case "explain":
+		return runPolicyExplain(rest, stdout, stderr, client, store)
+	case "file":
+		return runPolicyFile(rest, stdout, stderr, client, store)
 	case "migration-report":
 		return runPolicyMigrationReport(rest, stdout, stderr, client, store)
 	default:
@@ -931,23 +940,7 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 		}
 		return 1
 	}
-	var result struct {
-		Decision   string  `json:"decision"`
-		DecidedBy  string  `json:"decided_by"`
-		ReasonCode *string `json:"reason_code"`
-		Hint       *string `json:"hint"`
-		// Shell targets: the construct the shell parser refused, and the
-		// per-stage decisions of a joined line (failing_stage is 1-based).
-		SyntaxCode   *string `json:"syntax_code,omitempty"`
-		FailingStage *int    `json:"failing_stage,omitempty"`
-		Stages       []struct {
-			Index      int     `json:"index"`
-			Command    string  `json:"command"`
-			Decision   string  `json:"decision"`
-			DecidedBy  string  `json:"decided_by,omitempty"`
-			ReasonCode *string `json:"reason_code,omitempty"`
-		} `json:"stages,omitempty"`
-	}
+	var result policyDecision
 	if err := json.Unmarshal(payload, &result); err != nil {
 		fmt.Fprintf(stderr, "policy test: decode response: %v\n", err)
 		return 1
@@ -958,35 +951,7 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 		_ = enc.Encode(result)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Decision: %s\n", result.Decision)
-	if result.DecidedBy == "" {
-		fmt.Fprintln(stdout, "Deciding rule: (none)")
-	} else {
-		fmt.Fprintf(stdout, "Deciding rule: %s\n", result.DecidedBy)
-	}
-	if result.ReasonCode != nil && *result.ReasonCode != "" {
-		fmt.Fprintf(stdout, "Reason code: %s\n", *result.ReasonCode)
-	}
-	if result.SyntaxCode != nil && *result.SyntaxCode != "" {
-		fmt.Fprintf(stdout, "Shell syntax: %s\n", *result.SyntaxCode)
-	}
-	if result.FailingStage != nil {
-		fmt.Fprintf(stdout, "Failing stage: %d\n", *result.FailingStage)
-	}
-	if len(result.Stages) > 0 {
-		fmt.Fprintln(stdout, "Stages:")
-		for _, s := range result.Stages {
-			line := fmt.Sprintf("  %d  %-8s  %s", s.Index, s.Decision, s.Command)
-			if s.DecidedBy != "" {
-				line += "  (" + s.DecidedBy + ")"
-			}
-			fmt.Fprintln(stdout, line)
-		}
-	}
-	if result.Hint != nil && *result.Hint != "" {
-		fmt.Fprintln(stdout, "Hint:")
-		fmt.Fprintln(stdout, *result.Hint)
-	}
+	printPolicyDecision(stdout, result)
 	return 0
 }
 
@@ -1137,7 +1102,9 @@ func runPoliciesUpdate(args []string, stdout, stderr io.Writer, client *http.Cli
 		maskFields = append(maskFields, "target")
 	}
 	if set["effect"] {
-		maskFields = append(maskFields, "action")
+		// The catalog's update_mask names the field "effect"; the body
+		// carries it as "action" (HAI-1456).
+		maskFields = append(maskFields, "effect")
 	}
 	if set["enabled"] {
 		maskFields = append(maskFields, "enabled")
