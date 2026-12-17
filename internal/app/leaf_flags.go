@@ -129,6 +129,59 @@ func parseLeaf(lc leafCommand, args []string) (code int, ok bool) {
 	return 0, true
 }
 
+// reorderInterspersedArgs moves flags (and their values) before the
+// positional arguments, so fs.Parse sees every flag no matter where it
+// appears. Go's flag package stops parsing at the first positional
+// argument, which silently drops flags typed after it (HAI-1442: `kei
+// policy test TARGET --as X` lost --as). A known non-bool flag moves with
+// the argument that follows it (the value fs.Parse would consume);
+// --flag=value is self-contained; "--" ends the flags and everything after
+// it stays positional; unknown flags move as-is so fs.Parse still reports
+// "flag provided but not defined" instead of treating them as positionals.
+func reorderInterspersedArgs(fs *flag.FlagSet, args []string) []string {
+	var reordered, positionals []string
+	rest := args
+	for len(rest) > 0 {
+		arg := rest[0]
+		rest = rest[1:]
+		if arg == "--" {
+			positionals = append(positionals, rest...)
+			break
+		}
+		if len(arg) > 1 && arg[0] == '-' {
+			reordered = append(reordered, arg)
+			if flagTakesValue(fs, arg) && len(rest) > 0 {
+				reordered = append(reordered, rest[0])
+				rest = rest[1:]
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+	return append(reordered, positionals...)
+}
+
+// flagTakesValue reports whether fs.Parse would consume the next argument
+// as the value of the flag typed as arg (e.g. "--as"). Bool flags take no
+// value; an unknown flag takes none, so fs.Parse reports it instead of a
+// stray positional swallowing the error.
+func flagTakesValue(fs *flag.FlagSet, arg string) bool {
+	name := strings.TrimLeft(arg, "-")
+	if strings.Contains(name, "=") {
+		return false // --flag=value carries its own value
+	}
+	f := fs.Lookup(name)
+	if f == nil {
+		return false
+	}
+	getter, ok := f.Value.(flag.Getter)
+	if !ok {
+		return true // custom Value: assume it consumes the next argument
+	}
+	_, isBool := getter.Get().(bool)
+	return !isBool
+}
+
 // requireFlags checks that each named flag was set (via flag.Visit). For every
 // missing flag it writes "missing required flag --<name>" and the usage to
 // stderr. Returns true when all required flags are present.

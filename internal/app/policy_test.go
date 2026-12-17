@@ -115,6 +115,31 @@ func TestPolicyCreate(t *testing.T) {
 	}
 }
 
+// HAI-1442: --yes is a valid flag on kei policy create (it skips any
+// confirmation; the create still happens). It used to fail with "flag
+// provided but not defined: -yes" and create nothing.
+func TestPolicyCreateAcceptsYes(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"id":"` + testPolicyID + `","org_id":"org-1","workspace_id":"` + testWorkspaceID + `","name":"shell:git / group:Engineering","principal":{"kind":"group","value":"Engineering"},"target":{"kind":"shell","value":"git"},"action":"permit","enabled":true}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "create", "--yes", "--workspace", "Main",
+		"--group", "Engineering", "--allow", "shell:git")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	req := fake.only(t)
+	if req.Method != http.MethodPost || req.Path != typedPoliciesPath() {
+		t.Fatalf("request = %s %s?%s, want POST %s (--yes must not abort the create)", req.Method, req.Path, req.Query, typedPoliciesPath())
+	}
+	assertNoLegacyPolicyFields(t, req.Body, "policy create --yes")
+	if req.Body["action"] != "permit" {
+		t.Errorf("action = %v, want permit", req.Body["action"])
+	}
+	if !strings.Contains(stdout, testPolicyID) {
+		t.Errorf("create output missing policy id:\n%s", stdout)
+	}
+}
+
 func TestPolicyCreateDeny(t *testing.T) {
 	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
 		w.WriteHeader(http.StatusCreated)
@@ -240,6 +265,52 @@ func TestPolicyTest(t *testing.T) {
 	}
 	if !strings.Contains(stdout, testPolicyID) {
 		t.Errorf("stdout missing decided_by:\n%s", stdout)
+	}
+}
+
+// HAI-1442: flags after the positional target must still parse. Go's flag
+// package stops parsing at the first positional argument, so `kei policy test
+// shell:git --as user:alice` used to drop --as and --workspace and fail with
+// "policy test requires --as".
+func TestPolicyTestFlagsAfterTarget(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"permit","decided_by":"` + testPolicyID + `"}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "shell:git", "--workspace", "Main", "--as", "user:alice")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	testReq := fake.only(t)
+	if testReq.Path != "/api/v1/organizations/org-1/workspaces/"+testWorkspaceID+"/policies:test" {
+		t.Fatalf("path = %s, want the Main workspace policies:test endpoint (--workspace after the target was dropped)", testReq.Path)
+	}
+	if testReq.Body["as"] != "user:alice" {
+		t.Errorf("body as = %q, want user:alice (--as after the target was dropped)", testReq.Body["as"])
+	}
+	if testReq.Body["target"] != "shell:git" {
+		t.Errorf("body target = %q, want shell:git", testReq.Body["target"])
+	}
+	if !strings.Contains(stdout, "permit") {
+		t.Errorf("stdout missing decision 'permit':\n%s", stdout)
+	}
+}
+
+// HAI-1442: a 400 "not enabled in this organization and workspace" for
+// --as sp:<id> gets the fix as a hint: bind the service principal first.
+func TestPolicyTestServicePrincipalBindHint(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"policy testing is not enabled in this organization and workspace"}}`))
+	})
+	code, _, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main", "--as", "sp:11111111-1111-1111-1111-111111111111", "shell:git")
+	if code != 1 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "not enabled in this organization and workspace") {
+		t.Errorf("stderr missing the API error:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "bind the service principal first") || !strings.Contains(stderr, "kei service-principals bind") {
+		t.Errorf("stderr missing the service-principal bind hint:\n%s", stderr)
 	}
 }
 
