@@ -394,6 +394,10 @@ List a workspace's groups, for example to find a group's ID by name:
 
 ```sh
 kei groups list --workspace e2e --json
+kei groups update e2e-analysts --description "Analytics team" --workspace e2e --json
+kei groups children list e2e-analysts --workspace e2e --json
+kei groups children add e2e-analysts child-group --workspace e2e --yes
+kei groups children remove e2e-analysts child-group --workspace e2e --yes
 ```
 
 Organization owners and admins can manage service principals. The organization
@@ -690,6 +694,30 @@ kei directory-sync disable
 assigned in Entra. `set`, `enable`, and `disable` ask for confirmation; pass
 `--yes` in scripts. `get --json` and `report --json` print the API response.
 `get` exits 1 with "No directory sync configured." until the first `set`.
+
+## Configure first-party diagnostics eligibility
+
+An organization admin can control which agents and runtime installations are
+eligible for Kei-hosted, content-free first-party diagnostics. These commands
+use your `kei login` organization and the diagnostics settings APIs; the server
+continues to enforce organization-admin authorization.
+
+```sh
+kei diagnostics organization get
+kei diagnostics organization set --mode opt_in
+kei diagnostics agent --workspace Main --agent AGENT_ID --opt-in=true
+kei diagnostics installation --installation INSTALLATION_ID --opt-in=true
+```
+
+The organization mode is `enabled` or `opt_in` (the default). In `enabled`
+mode, all configured agents and installations are eligible; in `opt_in` mode,
+explicit agent and installation opt-ins are additive, and an agent opt-in
+covers its installations. Set `--opt-in=false` to remove that explicit grant.
+Writes ask for confirmation; use `--yes` for scripts. Each command accepts
+`--json` to print the API response. The local
+`KEI_DIAGNOSTICS_FIRST_PARTY_DISABLED=true` opt-out always wins, including when
+the organization mode is `enabled`. These settings do not configure a
+customer-owned OTLP destination.
 
 ## Manage model profiles and the credential store
 
