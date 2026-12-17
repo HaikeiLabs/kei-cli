@@ -1149,3 +1149,194 @@ func TestFeedbackLastMustBePositive(t *testing.T) {
 		t.Fatalf("stderr = %q, want a clear error", stderr.String())
 	}
 }
+
+func feedbackChatFixture(t *testing.T) (string, string, func()) {
+	t.Helper()
+	home := t.TempDir()
+	cwd := "/home/test/project"
+	session := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd), "sess.jsonl")
+	writeFixture(t, session, `{"message":"secret kh_live_abc123def456"}`)
+	cache := t.TempDir()
+	oldDeps := feedbackTranscriptDeps
+	feedbackTranscriptDeps = func() *TranscriptDeps {
+		return &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: cache}
+	}
+	return session, cache, func() { feedbackTranscriptDeps = oldDeps }
+}
+
+func feedbackChatServer(t *testing.T, uploaded *string, evidenceCount *int) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Errorf("parse multipart: %v", err)
+			return
+		}
+		files := r.MultipartForm.File["evidence"]
+		*evidenceCount = len(files)
+		if len(files) > 0 {
+			file, err := files[0].Open()
+			if err != nil {
+				t.Errorf("open evidence: %v", err)
+				return
+			}
+			defer file.Close()
+			content, err := io.ReadAll(file)
+			if err != nil {
+				t.Errorf("read evidence: %v", err)
+				return
+			}
+			*uploaded = string(content)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(feedbackSubmissionResponse{ReportID: "feedback-430"})
+	}))
+	return server
+}
+
+func TestFeedbackChatAttachPromptYesAttaches(t *testing.T) {
+	// On a TTY, answering y to the offer attaches the recent Claude Code chat
+	// like --export claude would, redacted and trimmed.
+	_, _, restoreDeps := feedbackChatFixture(t)
+	defer restoreDeps()
+	oldTTY := feedbackStdinIsTerminal
+	feedbackStdinIsTerminal = func(io.Reader) bool { return true }
+	defer func() { feedbackStdinIsTerminal = oldTTY }()
+
+	var uploaded string
+	var evidenceCount int
+	server := feedbackChatServer(t, &uploaded, &evidenceCount)
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--yes"}, &stdout, &stderr, strings.NewReader("y\n"), server.Client(), store, "1.2.3")
+	if code != 0 {
+		t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Attach your recent Claude Code chat to this report? [y/N]") {
+		t.Fatalf("stdout missing the chat offer:\n%s", stdout.String())
+	}
+	if evidenceCount != 1 {
+		t.Fatalf("evidence files = %d, want the attached transcript", evidenceCount)
+	}
+	if !strings.Contains(uploaded, "[REDACTED:kh_live]") {
+		t.Fatalf("uploaded transcript not redacted:\n%s", uploaded)
+	}
+}
+
+func TestFeedbackChatAttachPromptNoAndEnterAttachNothing(t *testing.T) {
+	// No and a bare Enter (the default) attach nothing.
+	for _, answer := range []string{"n\n", "\n"} {
+		t.Run(strings.TrimSpace(answer)+"/enter", func(t *testing.T) {
+			_, _, restoreDeps := feedbackChatFixture(t)
+			defer restoreDeps()
+			oldTTY := feedbackStdinIsTerminal
+			feedbackStdinIsTerminal = func(io.Reader) bool { return true }
+			defer func() { feedbackStdinIsTerminal = oldTTY }()
+
+			var uploaded string
+			var evidenceCount int
+			server := feedbackChatServer(t, &uploaded, &evidenceCount)
+			defer server.Close()
+			t.Setenv("KEI_WEB_URL", server.URL)
+			store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+			var stdout, stderr bytes.Buffer
+			code := runFeedbackCommand([]string{"--description", "A report", "--yes"}, &stdout, &stderr, strings.NewReader(answer), server.Client(), store, "1.2.3")
+			if code != 0 {
+				t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "Attach your recent Claude Code chat to this report? [y/N]") {
+				t.Fatalf("stdout missing the chat offer:\n%s", stdout.String())
+			}
+			if evidenceCount != 0 {
+				t.Fatalf("evidence files = %d, want none", evidenceCount)
+			}
+		})
+	}
+}
+
+func TestFeedbackChatAttachNotOfferedWithoutTTY(t *testing.T) {
+	// Without a terminal (piped stdin, Claude Code's `!` prefix) the chat is
+	// never offered and never attached, even when a session exists.
+	_, _, restoreDeps := feedbackChatFixture(t)
+	defer restoreDeps()
+
+	var uploaded string
+	var evidenceCount int
+	server := feedbackChatServer(t, &uploaded, &evidenceCount)
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, "1.2.3")
+	if code != 0 {
+		t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Attach your recent Claude Code chat") {
+		t.Fatalf("stdout offered the chat without a terminal:\n%s", stdout.String())
+	}
+	if evidenceCount != 0 {
+		t.Fatalf("evidence files = %d, want none", evidenceCount)
+	}
+}
+
+func TestFeedbackChatAttachNoExportFlagSkipsPrompt(t *testing.T) {
+	// --no-export skips the offer even on a TTY.
+	_, _, restoreDeps := feedbackChatFixture(t)
+	defer restoreDeps()
+	oldTTY := feedbackStdinIsTerminal
+	feedbackStdinIsTerminal = func(io.Reader) bool { return true }
+	defer func() { feedbackStdinIsTerminal = oldTTY }()
+
+	var uploaded string
+	var evidenceCount int
+	server := feedbackChatServer(t, &uploaded, &evidenceCount)
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--no-export", "--yes"}, &stdout, &stderr, strings.NewReader("y\n"), server.Client(), store, "1.2.3")
+	if code != 0 {
+		t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+	}
+	if strings.Contains(stdout.String(), "Attach your recent Claude Code chat") {
+		t.Fatalf("stdout offered the chat despite --no-export:\n%s", stdout.String())
+	}
+	if evidenceCount != 0 {
+		t.Fatalf("evidence files = %d, want none", evidenceCount)
+	}
+}
+
+func TestFeedbackChatAttachPromptYesWithoutSessionsWarns(t *testing.T) {
+	// Answering y when no Claude session exists warns and still submits the
+	// report instead of failing it.
+	oldDeps := feedbackTranscriptDeps
+	feedbackTranscriptDeps = func() *TranscriptDeps {
+		return &TranscriptDeps{HomeDir: t.TempDir(), Cwd: "/home/empty/project", CacheDir: t.TempDir()}
+	}
+	defer func() { feedbackTranscriptDeps = oldDeps }()
+	oldTTY := feedbackStdinIsTerminal
+	feedbackStdinIsTerminal = func(io.Reader) bool { return true }
+	defer func() { feedbackStdinIsTerminal = oldTTY }()
+
+	var uploaded string
+	var evidenceCount int
+	server := feedbackChatServer(t, &uploaded, &evidenceCount)
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--yes"}, &stdout, &stderr, strings.NewReader("y\n"), server.Client(), store, "1.2.3")
+	if code != 0 {
+		t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "could not attach the Claude Code chat") {
+		t.Fatalf("stderr = %q, want a could-not-attach warning", stderr.String())
+	}
+	if evidenceCount != 0 {
+		t.Fatalf("evidence files = %d, want none", evidenceCount)
+	}
+	if !strings.Contains(stdout.String(), "Feedback submitted: feedback-430") {
+		t.Fatalf("stdout = %q, want a submission", stdout.String())
+	}
+}
