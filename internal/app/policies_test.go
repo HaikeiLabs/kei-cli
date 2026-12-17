@@ -419,9 +419,19 @@ func TestPoliciesRequestBodiesMatchCatalogSchema(t *testing.T) {
 	req := fake.only(t)
 	decodeCatalogPolicyBody(t, req.Raw)
 	q, _ := url.ParseQuery(req.Query)
-	if q.Get("update_mask") != "name,description,principal,target,action,enabled" {
+	// The catalog's updatablePolicyFields names the effect "effect"; it
+	// rejects "action" in update_mask (HAI-1456).
+	if q.Get("update_mask") != "name,description,principal,target,effect,enabled" {
 		t.Fatalf("update_mask = %q", q.Get("update_mask"))
 	}
+
+	fake, server, store = newFakeConsole(t, policyCreatedResponse)
+	code, _, stderr = runPolicy(t, server, store, "", "update", testPolicyID, "--workspace", "Main",
+		"--deny", "shell:rm", "--enabled", "false")
+	if code != 0 {
+		t.Fatalf("policy update exit = %d stderr=%s", code, stderr)
+	}
+	decodeCatalogPolicyBody(t, fake.only(t).Raw)
 }
 
 // --agent-id still parses so existing scripts keep working, but it is never
@@ -478,8 +488,8 @@ func TestPoliciesUpdate(t *testing.T) {
 		t.Fatalf("request = %s %s", req.Method, req.Path)
 	}
 	q, _ := url.ParseQuery(req.Query)
-	if q.Get("update_mask") != "name,action" {
-		t.Fatalf("query = %q, want update_mask=name,action", req.Query)
+	if q.Get("update_mask") != "name,effect" {
+		t.Fatalf("query = %q, want update_mask=name,effect (the catalog rejects action in update_mask)", req.Query)
 	}
 	if req.Body["name"] != "renamed" || req.Body["action"] != "deny" {
 		t.Fatalf("body = %v", req.Body)

@@ -607,6 +607,10 @@ kei policy test --workspace Main --as user:USER_ID --connector linear --capabili
   --resource-id issue-123 'tool:create_issue'
 kei policy test --workspace Main --as user:USER_ID \
   --tool-args '{"title":"Fix login"}' 'tool:linear_create_issue'
+kei policy update deny-env --deny 'path:*.env' --workspace Main   # ID or name
+kei policy update allow-git --enabled false --workspace Main
+kei policy explain --as group:Engineering 'path:*.env' --workspace Main
+kei policy file --workspace Main --out policy.hujson     # read-only HuJSON export
 kei policy delete deny-env --workspace Main --yes        # ID or name
 kei policy migration-report --workspace Main               # read-only dry run (ADR-038)
 
@@ -631,8 +635,17 @@ no connector or several, the grant is created and a warning says "This tool
 will not receive connector credentials". `--no-connector` skips the lookup.
 Denies and non-tool targets are unchanged.
 
+`kei policy update POLICY` sends only what you change, in the update mask:
+`--allow TARGET` or `--deny TARGET` replaces the target and effect, and
+`--enabled true|false` turns the rule on or off. `kei policy explain` prints
+the decision, the deciding rule and the rules it outranked for one principal
+and target; use `kei policy test` when the call needs agent, connector or
+tool-argument context. `kei policy file` prints the workspace's policies as one
+HuJSON file (org owner or admin), to stdout or to `--out FILE`.
+
 `kei policies` remains a deprecated alias for `kei policy` and still carries
-`update` and `import`.
+`update` (with its older `--name`/`--src-pattern`/`--dst-pattern`/`--effect`
+flags) and `import`.
 
 A policy with no agent applies to every agent in its workspace. With
 `--agent-id`, it applies only to that agent, which must be a ready agent in the
