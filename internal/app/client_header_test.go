@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // writeHarnessConfig writes the runtime config Main's harness commands load.
@@ -133,4 +136,107 @@ func TestMainSkillsStatusDoesNotSendXKeiClientToGitHub(t *testing.T) {
 			t.Fatalf("request %d to non-Kei host carried X-Kei-Client = %q", i, got)
 		}
 	}
+}
+
+// TestTransportExpiredCLILogin401 pins the shared-client behavior behind
+// HAI-1440: a 401 to a Bearer-authenticated request on a CLI control-plane
+// host is a rejected login, so the transport returns the typed expired-login
+// error and every command tells the operator to run kei login. A 401 on an
+// unauthenticated request, on a runtime control-plane host (runtime token,
+// not the CLI login), or any non-401 answer passes through unchanged.
+func TestTransportExpiredCLILogin401(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+
+	newTestClient := func() *http.Client {
+		return newHTTPClient("1.2.3", "feedback", 5*time.Second)
+	}
+
+	t.Run("bearer request to a CLI host is the typed expired-login error", func(t *testing.T) {
+		t.Setenv("KEI_WEB_URL", server.URL)
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/organizations/x/audit-encryption-keys", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer cli-session-token")
+		resp, err := newTestClient().Do(req)
+		if err == nil {
+			t.Fatalf("401 on a CLI bearer request passed through: status %d", resp.StatusCode)
+		}
+		var expired *expiredLoginError
+		if !errors.As(err, &expired) {
+			t.Fatalf("error = %v, want an *expiredLoginError", err)
+		}
+		if expired.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("StatusCode = %d, want %d", expired.StatusCode, http.StatusUnauthorized)
+		}
+		if !strings.Contains(err.Error(), "your kei login has expired or was revoked") || !strings.Contains(err.Error(), "kei login") {
+			t.Fatalf("message = %q, want the expired-login guidance", err.Error())
+		}
+	})
+
+	t.Run("401 without a login token passes through", func(t *testing.T) {
+		t.Setenv("KEI_WEB_URL", server.URL)
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/deviceAuthorizations", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := newTestClient().Do(req)
+		if err != nil {
+			t.Fatalf("unauthenticated 401 must pass through, got error: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", resp.StatusCode)
+		}
+	})
+
+	t.Run("401 to a runtime control-plane host passes through", func(t *testing.T) {
+		t.Setenv("KEI_WEB_URL", server.URL)
+		t.Setenv("KEI_RUNTIME_CONTROL_PLANE_URL", server.URL)
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/runtime/whoami", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer runtime-token")
+		resp, err := newTestClient().Do(req)
+		if err != nil {
+			t.Fatalf("runtime-token 401 must pass through, got error: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("status = %d, want 401", resp.StatusCode)
+		}
+	})
+
+	t.Run("non-401 answers pass through unchanged", func(t *testing.T) {
+		okServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":7,"message":"no"}}`))
+		}))
+		defer okServer.Close()
+		t.Setenv("KEI_WEB_URL", okServer.URL)
+		req, err := http.NewRequest(http.MethodGet, okServer.URL+"/api/v1/anything", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer cli-session-token")
+		resp, err := newTestClient().Do(req)
+		if err != nil {
+			t.Fatalf("non-401 answer must pass through, got error: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403", resp.StatusCode)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(body) != `{"error":{"code":7,"message":"no"}}` {
+			t.Fatalf("body = %q, want the untouched 403 body", body)
+		}
+	})
 }
