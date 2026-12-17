@@ -196,6 +196,30 @@ func TestConnectorsGetShowsDatabaseSecretDelivery(t *testing.T) {
 	}
 }
 
+// A database provider stays catalog-sourced even when the connector contracts
+// also ship a setup schema for it (postgres since kei-connector-contracts
+// v0.22.0): reconnect prompts with the catalog's secret field, not the
+// contract's.
+func TestConnectorsReconnectDatabaseSecretFieldComesFromCatalog(t *testing.T) {
+	const label = "Catalog DSN label"
+	previous := fakeCatalogDetails["postgres"]
+	fakeCatalogDetails["postgres"] = fakeCatalogProviderDetail("postgres", "PostgreSQL", label)
+	t.Cleanup(func() { fakeCatalogDetails["postgres"] = previous })
+
+	dsn := databaseDSNs["postgres"]
+	rt := newSecretConsole(t, databaseConnectorJSON("postgres", "active"))
+	code, stdout, stderr := runConnectors(t, rt.server, rt.store, dsn+"\n", "reconnect", testConnectorID, "--workspace", "Main")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if !strings.HasPrefix(stdout, label+":") {
+		t.Fatalf("stdout = %q, want the catalog's %q prompt", stdout, label)
+	}
+	if rt.openedFields["dsn"] != dsn {
+		t.Fatal("the runtime key did not open the rotated dsn")
+	}
+}
+
 // Golden: built-in providers' get and reconnect output is byte-identical to
 // the output before database rotation (HAI-493).
 func TestConnectorsBuiltInOutputUnchangedGolden(t *testing.T) {
