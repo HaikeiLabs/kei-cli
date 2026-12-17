@@ -226,10 +226,13 @@ func connectHarnessKind(harnessName string) (kind string, addHarness bool, ok bo
 	return "", false, false
 }
 
-// connectInstallationName is the installation display name kei connect creates,
-// matching the console's `kind@host` convention.
-func connectInstallationName(kind string) string {
-	return kind + "@" + strings.TrimPrefix(hostname(), "kei@")
+// connectInstallationName is the display name kei connect gives a new runtime
+// installation: the machine's name. One installation serves every harness on
+// the machine, and its first credential creates the default agent with the
+// same name, so naming it after the first harness connected made every other
+// harness's calls show that harness's name as the agent (HAI-1430).
+func connectInstallationName() string {
+	return strings.TrimPrefix(hostname(), "kei@")
 }
 
 // connectConfigComplete reports whether the local runtime configuration already
@@ -261,7 +264,7 @@ func connectWorkspaceName(workspaces []workspaceInfo, id string) string {
 // --- the real steps: each calls the existing command's code path ---
 
 func connectInitInstallation(f *connectFlow) error {
-	installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", connectInstallationName(f.kind), f.workspaceID, io.Discard, f.client, f.store)
+	installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", connectInstallationName(), f.workspaceID, io.Discard, f.client, f.store)
 	if err != nil {
 		return err
 	}
