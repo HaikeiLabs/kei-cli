@@ -847,6 +847,34 @@ printing the URL. `--endpoint` makes no network request and needs no login;
 `test PROFILE` reads the stored profile and checks its endpoint. To see whether
 runtimes can actually reach the provider, use `readiness`.
 
+## Search and export audit records
+
+`kei audit query` searches one workspace's tool-call audit records, the same
+search as the console's Audit page (`GET /api/v1/audit:query`). The workspace
+is a name or an ID; without `--workspace` it is `KEI_WORKSPACE`, the workspace
+saved with `kei workspaces use`, or the organization's default workspace.
+`--agent` takes an agent name or ID, and `--user` a user ID or email.
+
+```sh
+kei audit query --workspace prod --decision deny --from 2026-12-01T00:00:00Z
+kei audit query --workspace prod --agent support-bot --limit 100 --json
+kei audit query --workspace prod --limit 50 --offset 50   # the next page
+```
+
+`kei audit export` exports a workspace's records as NDJSON (`--format json`,
+the default) or CSV. The export runs on the server as a long-running operation
+(AIP-151): without `--wait` the command prints the operation name and returns;
+with `--wait` it polls the operation for up to 10 minutes and prints the
+download URL, which expires; with `--wait --out FILE` it saves the file
+(mode 0600) instead. Exporting needs an organization owner or admin.
+
+```sh
+kei audit export --workspace prod --format csv --from 2026-12-01T00:00:00Z --wait --out audit.csv
+```
+
+To read one record's encrypted tool arguments, pass its span ID to
+`kei audit decrypt --record` (see `kei audit keys`).
+
 ## Rotating a runtime credential into AWS Secrets Manager
 
 When a runtime's Kubernetes secret is owned by an ExternalSecret that syncs
