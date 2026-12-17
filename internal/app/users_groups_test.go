@@ -450,13 +450,52 @@ func TestGroupsMembersErrorMapping(t *testing.T) {
 	}
 }
 
-func TestGroupsMembersRequiresGroupUUID(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	store := &memoryCredentialStore{}
-	if code := runGroupsMembersAdd([]string{"not-a-uuid", testMemberID, "--yes"}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 2 {
-		t.Fatalf("add exit = %d, want 2, stderr=%s", code, stderr.String())
+func TestGroupsNamesAndCounts(t *testing.T) {
+	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/groups":
+			_, _ = w.Write([]byte(testGroupsJSON()))
+		case strings.HasSuffix(r.URL.Path, "/service-principals"):
+			_, _ = w.Write([]byte(`{"service_principals":[{"service_principal_id":"sp1"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/users"):
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		run  func(*bytes.Buffer, *bytes.Buffer) int
+		want string
+	}{
+		{"count", func(o, e *bytes.Buffer) int {
+			return runGroupsList([]string{"--workspace", "Main", "--json"}, o, e, server.Client(), store)
+		}, `"members": 2`},
+		{"list name", func(o, e *bytes.Buffer) int {
+			return runGroupsMembersList([]string{"engineers"}, o, e, server.Client(), store)
+		}, testMemberID},
+		{"add name", func(o, e *bytes.Buffer) int {
+			return runGroupsMembersAdd([]string{"engineers", testMemberID, "--yes"}, o, e, strings.NewReader(""), server.Client(), store)
+		}, "Added user"},
+		{"remove name", func(o, e *bytes.Buffer) int {
+			return runGroupsMembersRemove([]string{"engineers", testMemberID, "--yes"}, o, e, strings.NewReader(""), server.Client(), store)
+		}, "Removed user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var o, e bytes.Buffer
+			if code := tc.run(&o, &e); code != 0 || !strings.Contains(o.String(), tc.want) {
+				t.Fatalf("exit=%d output=%s stderr=%s", code, o.String(), e.String())
+			}
+		})
 	}
-	if !strings.Contains(stderr.String(), "UUID") {
-		t.Fatalf("stderr = %s", stderr.String())
+}
+
+func TestGroupsAmbiguousName(t *testing.T) {
+	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"id":"` + testGroupID + `","name":"duplicate"},{"id":"` + testMemberID + `","name":"duplicate"}]`))
+	})
+	var o, e bytes.Buffer
+	if code := runGroupsMembersList([]string{"duplicate"}, &o, &e, server.Client(), store); code != 1 || !strings.Contains(e.String(), "ambiguous") {
+		t.Fatalf("exit=%d stderr=%s", code, e.String())
 	}
 }

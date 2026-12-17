@@ -147,6 +147,10 @@ func TestGroupsCreateRequiresNameAndYes(t *testing.T) {
 func TestGroupsList(t *testing.T) {
 	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		requireBearer(t, r)
+		if strings.HasSuffix(r.URL.Path, "/service-principals") {
+			_, _ = w.Write([]byte(`{"service_principals":[]}`))
+			return
+		}
 		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/groups" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.Path)
 		}
