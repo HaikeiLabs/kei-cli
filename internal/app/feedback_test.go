@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFeedbackNonTTYStdinWithoutYesFails covers Claude Code's `!` prefix and
@@ -54,5 +55,34 @@ func TestFeedbackNonTTYStdinWithYesSubmits(t *testing.T) {
 	}
 	if requests != 1 || !strings.Contains(stdout.String(), "Feedback submitted: feedback-456") {
 		t.Fatalf("requests = %d, output = %q", requests, stdout.String())
+	}
+}
+
+// TestFeedbackExpiredLoginSaysRunKeiLogin is the HAI-1440 report: after the
+// CLI login expires overnight, feedback failed with a bare 401. The command
+// must exit non-zero and tell the operator to run kei login again.
+func TestFeedbackExpiredLoginSaysRunKeiLogin(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	client := newHTTPClient("1.2.3", "feedback", 30*time.Second)
+	code := runFeedbackCommand([]string{"--description", "A report", "--yes"}, &stdout, &stderr, strings.NewReader(""), client, store, "1.2.3")
+	if code == 0 {
+		t.Fatalf("feedback exit = 0, want non-zero; stdout = %q, stderr = %q", stdout.String(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "your kei login has expired or was revoked") || !strings.Contains(stderr.String(), "kei login") {
+		t.Fatalf("stderr = %q, want the expired-login guidance", stderr.String())
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1", requests)
+	}
+	if strings.Contains(stdout.String(), "Feedback submitted") {
+		t.Fatalf("stdout = %q, want no submission", stdout.String())
 	}
 }
