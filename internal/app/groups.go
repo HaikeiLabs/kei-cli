@@ -105,6 +105,15 @@ func runGroupsList(args []string, stdout, stderr io.Writer, client *http.Client,
 		fmt.Fprintf(stderr, "groups list: decode response: %v\n", err)
 		return 1
 	}
+	counts := make(map[string]int, len(groups))
+	for _, g := range groups {
+		members, err := listServicePrincipalGroupMembers(session, workspaceID, g.ID)
+		if err != nil {
+			fmt.Fprintf(stderr, "groups list: group %s: %v\n", g.ID, err)
+			return 1
+		}
+		counts[g.ID] = len(g.Users) + len(members)
+	}
 	if *jsonOutput {
 		type groupSummary struct {
 			ID          string `json:"id"`
@@ -114,7 +123,7 @@ func runGroupsList(args []string, stdout, stderr io.Writer, client *http.Client,
 		}
 		summaries := make([]groupSummary, 0, len(groups))
 		for _, g := range groups {
-			summaries = append(summaries, groupSummary{ID: g.ID, Name: g.Name, Description: g.Description, Members: len(g.Users)})
+			summaries = append(summaries, groupSummary{ID: g.ID, Name: g.Name, Description: g.Description, Members: counts[g.ID]})
 		}
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -128,7 +137,7 @@ func runGroupsList(args []string, stdout, stderr io.Writer, client *http.Client,
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tNAME\tMEMBERS")
 	for _, g := range groups {
-		fmt.Fprintf(table, "%s\t%s\t%d\n", g.ID, g.Name, len(g.Users))
+		fmt.Fprintf(table, "%s\t%s\t%d\n", g.ID, g.Name, counts[g.ID])
 	}
 	_ = table.Flush()
 	return 0
@@ -284,8 +293,14 @@ func resolveGroupByNameOrID(session *apiSession, workspaceID, group string) (id,
 	}
 	for _, g := range groups {
 		if g.Name == group {
-			return g.ID, g.Name, nil
+			if id != "" {
+				return "", "", fmt.Errorf("group name %q is ambiguous", group)
+			}
+			id, name = g.ID, g.Name
 		}
+	}
+	if id != "" {
+		return id, name, nil
 	}
 	return "", "", fmt.Errorf("group %q not found", group)
 }
@@ -389,10 +404,6 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 		return 2
 	}
 	groupID := pos[0]
-	if _, err := uuid.Parse(groupID); err != nil {
-		fmt.Fprintln(stderr, "groups members list: group ID must be a UUID")
-		return 2
-	}
 	session, ok := openAPISession("groups members list", stderr, client, store)
 	if !ok {
 		return 1
@@ -405,6 +416,13 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 		workspaceID, ok := resolveGroupsWorkspace("members list", *workspace, session, stderr, true)
 		if !ok {
 			return 1
+		}
+		if !isUUID(groupID) {
+			groupID, _, err = resolveGroupByNameOrID(session, workspaceID, groupID)
+			if err != nil {
+				fmt.Fprintf(stderr, "groups members list: %v\n", err)
+				return 1
+			}
 		}
 		return runServicePrincipalGroupMembersList(session, groupID, workspaceID, *jsonOutput, stdout, stderr)
 	}
@@ -424,9 +442,12 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 	}
 	var group *catalogGroup
 	for i := range groups {
-		if groups[i].ID == groupID {
+		if groups[i].ID == groupID || (!isUUID(groupID) && groups[i].Name == groupID) {
+			if group != nil {
+				fmt.Fprintf(stderr, "groups members list: group name %q is ambiguous\n", groupID)
+				return 1
+			}
 			group = &groups[i]
-			break
 		}
 	}
 	if group == nil {
@@ -476,10 +497,6 @@ func runGroupsMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Reade
 	}
 	groupID := pos[0]
 	user := pos[1]
-	if _, err := uuid.Parse(groupID); err != nil {
-		fmt.Fprintln(stderr, "groups members add: group ID must be a UUID")
-		return 2
-	}
 	if !confirmWrite(stdin, stderr, *yes, "Add the user to the group?") {
 		return 2
 	}
@@ -490,6 +507,13 @@ func runGroupsMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Reade
 	workspaceID, ok := resolveGroupsWorkspace("members add", *workspace, session, stderr)
 	if !ok {
 		return 1
+	}
+	if !isUUID(groupID) {
+		groupID, _, err = resolveGroupByNameOrID(session, workspaceID, groupID)
+		if err != nil {
+			fmt.Fprintf(stderr, "groups members add: %v\n", err)
+			return 1
+		}
 	}
 	_, _, err = session.do(http.MethodPost, "/api/v1/groups/"+url.PathEscape(groupID)+"/users", groupsQuery(session, workspaceID), map[string]string{"user_id": user})
 	if err != nil {
@@ -524,10 +548,6 @@ func runGroupsMembersRemove(args []string, stdout, stderr io.Writer, stdin io.Re
 	}
 	groupID := pos[0]
 	user := pos[1]
-	if _, err := uuid.Parse(groupID); err != nil {
-		fmt.Fprintln(stderr, "groups members remove: group ID must be a UUID")
-		return 2
-	}
 	if !confirmWrite(stdin, stderr, *yes, "Remove the user from the group?") {
 		return 2
 	}
@@ -538,6 +558,13 @@ func runGroupsMembersRemove(args []string, stdout, stderr io.Writer, stdin io.Re
 	workspaceID, ok := resolveGroupsWorkspace("members remove", *workspace, session, stderr)
 	if !ok {
 		return 1
+	}
+	if !isUUID(groupID) {
+		groupID, _, err = resolveGroupByNameOrID(session, workspaceID, groupID)
+		if err != nil {
+			fmt.Fprintf(stderr, "groups members remove: %v\n", err)
+			return 1
+		}
 	}
 	query := groupsQuery(session, workspaceID)
 	query.Set("user_sub", user)
