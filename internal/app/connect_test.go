@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -198,6 +199,27 @@ func TestConnectResolvesWorkspaceNameToID(t *testing.T) {
 	}
 	if credBody["workspace_id"] != testWorkspaceID {
 		t.Fatalf("credential workspace_id = %v, want resolved %s", credBody["workspace_id"], testWorkspaceID)
+	}
+	// The installation, and the default agent named after it, serve every
+	// harness on the machine, so the name must not be the first harness's
+	// kind (HAI-1430).
+	if got, want := initBody["display_name"], connectInstallationName(); got != want {
+		t.Fatalf("bot init display_name = %v, want %q", got, want)
+	}
+}
+
+func TestConnectInstallationNameIsTheMachine(t *testing.T) {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		host = "kei"
+	}
+	if got := connectInstallationName(); got != host {
+		t.Fatalf("connectInstallationName() = %q, want the machine name %q", got, host)
+	}
+	for _, kind := range []string{"claude_code", "codex", "opencode", "cursor", "custom"} {
+		if strings.HasPrefix(connectInstallationName(), kind+"@") {
+			t.Fatalf("installation name %q is named after harness %s", connectInstallationName(), kind)
+		}
 	}
 }
 
