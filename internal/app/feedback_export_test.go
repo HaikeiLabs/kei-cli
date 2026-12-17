@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +112,120 @@ func TestRedactTranscriptNoSecretsLeavesContentUntouched(t *testing.T) {
 	}
 	if result.RuntimeTokenLeak {
 		t.Fatalf("RuntimeTokenLeak = true, want false")
+	}
+}
+
+func TestEncodeClaudeProjectDirReplacesSeparatorsUnderscoresAndDots(t *testing.T) {
+	// Claude Code encodes the project directory by replacing "/", "_" and
+	// "." with "-": ~/code/iam_pedro is stored as -Users-...-code-iam-pedro.
+	cases := map[string]string{
+		"/Users/x/code/iam_pedro": "-Users-x-code-iam-pedro",
+		"/home/user.name/my_dir":  "-home-user-name-my-dir",
+		"/plain/path":             "-plain-path",
+	}
+	for input, want := range cases {
+		if got := encodeClaudeProjectDir(input); got != want {
+			t.Fatalf("encodeClaudeProjectDir(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestClaudeLocatorFindsUnderscoreProjectDir(t *testing.T) {
+	// HAI-1443: a project whose path contains "_" (or ".") is stored by
+	// Claude Code in a directory with those characters replaced by "-", so
+	// the locator must encode the same way.
+	home := t.TempDir()
+	cwd := "/Users/x/code/iam_pedro"
+	dir := filepath.Join(home, ".claude", "projects", "-Users-x-code-iam-pedro")
+	writeFixture(t, filepath.Join(dir, "sess.jsonl"), `{"turn":"only"}`)
+	deps := &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: t.TempDir()}
+	path, err := mustLocator(t, "claude", deps).Locate(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(path) != "sess.jsonl" {
+		t.Fatalf("located %q, want sess.jsonl", path)
+	}
+}
+
+func TestTrimTranscriptContentKeepsNewestTurnsThatFit(t *testing.T) {
+	content := "turn-1\nturn-2\nturn-3\nturn-4\n"
+	// Each line is 7 bytes ("turn-N\n"); a budget of 20 keeps the newest two
+	// lines (14 bytes) and drops the two oldest.
+	trimmed, removed := trimTranscriptContent([]byte(content), 0, 20)
+	if got := string(trimmed); got != "turn-3\nturn-4\n" {
+		t.Fatalf("trimmed = %q, want %q", got, "turn-3\nturn-4\n")
+	}
+	if removed != 2 {
+		t.Fatalf("removed = %d, want 2", removed)
+	}
+}
+
+func TestTrimTranscriptContentLastN(t *testing.T) {
+	content := "turn-1\nturn-2\nturn-3\nturn-4\n"
+	trimmed, removed := trimTranscriptContent([]byte(content), 2, 1<<20)
+	if got := string(trimmed); got != "turn-3\nturn-4\n" {
+		t.Fatalf("trimmed = %q, want %q", got, "turn-3\nturn-4\n")
+	}
+	if removed != 0 {
+		t.Fatalf("removed = %d, want 0 (--last is selection, not an over-limit trim)", removed)
+	}
+}
+
+func TestTrimTranscriptContentLastNLargerThanTranscript(t *testing.T) {
+	content := "turn-1\nturn-2\n"
+	trimmed, removed := trimTranscriptContent([]byte(content), 10, 1<<20)
+	if string(trimmed) != content || removed != 0 {
+		t.Fatalf("trimmed = %q removed = %d, want unchanged and 0", trimmed, removed)
+	}
+}
+
+func TestTrimTranscriptContentKeepsNewestTurnWhenItAloneExceedsBudget(t *testing.T) {
+	line := strings.Repeat("x", 100) + "\n"
+	trimmed, removed := trimTranscriptContent([]byte(line+line), 0, 10)
+	if string(trimmed) != line {
+		t.Fatalf("trimmed = %q, want only the newest line", trimmed)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+}
+
+func TestTrimTranscriptTurnsRewritesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sess.jsonl")
+	writeFixture(t, path, "turn-1\nturn-2\nturn-3\n")
+	removed, err := trimTranscriptTurns(path, 2, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "turn-2\nturn-3\n" {
+		t.Fatalf("file = %q, want the last two turns", got)
+	}
+}
+
+func TestTrimTranscriptTurnsNoChangeLeavesFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sess.jsonl")
+	writeFixture(t, path, "turn-1\nturn-2\n")
+	removed, err := trimTranscriptTurns(path, 0, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Fatalf("removed = %d, want 0", removed)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "turn-1\nturn-2\n" {
+		t.Fatalf("file = %q, want unchanged", got)
 	}
 }
 
@@ -862,5 +978,174 @@ func TestCodexTranscriptLocatorNoCodexHomeUsesDefault(t *testing.T) {
 	want := filepath.Join(home, ".codex", "sessions", "rollout-001.jsonl")
 	if path != want {
 		t.Fatalf("Locate = %q, want %q", path, want)
+	}
+}
+
+func TestFeedbackExportTrimsOversizedTranscript(t *testing.T) {
+	// HAI-1443: a full session transcript can exceed the 4 MiB request limit.
+	// The export keeps the newest turns that fit and tells the user how many
+	// oldest turns were dropped.
+	home := t.TempDir()
+	cwd := "/home/test/project"
+	session := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd), "big.jsonl")
+	// ~6 MiB: 3000 turns of ~2 KiB each.
+	var b strings.Builder
+	for i := 0; i < 3000; i++ {
+		fmt.Fprintf(&b, "{\"text\":\"TURN-%04d %s\"}\n", i, strings.Repeat("p", 2000))
+	}
+	writeFixture(t, session, b.String())
+	cache := t.TempDir()
+
+	oldDeps := feedbackTranscriptDeps
+	feedbackTranscriptDeps = func() *TranscriptDeps {
+		return &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: cache}
+	}
+	defer func() { feedbackTranscriptDeps = oldDeps }()
+
+	var uploaded string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		files := r.MultipartForm.File["evidence"]
+		if len(files) != 1 {
+			t.Fatalf("evidence files = %d", len(files))
+		}
+		file, err := files[0].Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		content, err := io.ReadAll(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uploaded = string(content)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(feedbackSubmissionResponse{ReportID: "feedback-428"})
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--export", "claude", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, "1.2.3")
+	if code != 0 {
+		t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+	}
+	if !regexp.MustCompile(`Trimmed \d+ oldest turns to fit 4 MiB`).MatchString(stdout.String()) {
+		t.Fatalf("stdout missing trim notice:\n%s", stdout.String())
+	}
+	if strings.Contains(uploaded, "TURN-0000 ") {
+		t.Fatalf("uploaded transcript kept the oldest turn:\n%.200s", uploaded)
+	}
+	if !strings.Contains(uploaded, "TURN-2999 ") {
+		t.Fatalf("uploaded transcript lost the newest turn")
+	}
+	if int64(len(uploaded)) > maxFeedbackRequestBytes {
+		t.Fatalf("uploaded transcript is %d bytes, over the %d limit", len(uploaded), maxFeedbackRequestBytes)
+	}
+}
+
+func TestFeedbackExportLastNKeepsNewestTurns(t *testing.T) {
+	home := t.TempDir()
+	cwd := "/home/test/project"
+	session := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd), "sess.jsonl")
+	var b strings.Builder
+	for i := 0; i < 50; i++ {
+		fmt.Fprintf(&b, "{\"text\":\"TURN-%02d\"}\n", i)
+	}
+	writeFixture(t, session, b.String())
+	cache := t.TempDir()
+
+	oldDeps := feedbackTranscriptDeps
+	feedbackTranscriptDeps = func() *TranscriptDeps {
+		return &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: cache}
+	}
+	defer func() { feedbackTranscriptDeps = oldDeps }()
+
+	var uploaded string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 20); err != nil {
+			t.Fatalf("parse multipart: %v", err)
+		}
+		files := r.MultipartForm.File["evidence"]
+		if len(files) != 1 {
+			t.Fatalf("evidence files = %d", len(files))
+		}
+		file, err := files[0].Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		content, err := io.ReadAll(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uploaded = string(content)
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(feedbackSubmissionResponse{ReportID: "feedback-429"})
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--export", "claude", "--last", "10", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, "1.2.3")
+	if code != 0 {
+		t.Fatalf("feedback exit = %d, stderr = %s", code, stderr.String())
+	}
+	if strings.Count(uploaded, "\n") != 10 {
+		t.Fatalf("uploaded transcript has %d turns, want the last 10", strings.Count(uploaded, "\n"))
+	}
+	if !strings.Contains(uploaded, "TURN-49") {
+		t.Fatalf("uploaded transcript lost the newest turn:\n%s", uploaded)
+	}
+	if strings.Contains(uploaded, "TURN-39") {
+		t.Fatalf("uploaded transcript kept a turn older than --last 10:\n%s", uploaded)
+	}
+	// The transcript fits the limit, so no over-limit trim notice is printed.
+	if strings.Contains(stdout.String(), "Trimmed ") {
+		t.Fatalf("stdout has a trim notice without an over-limit transcript:\n%s", stdout.String())
+	}
+}
+
+func TestFeedbackLastRequiresExport(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--last", "10", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, "1.2.3")
+	if code != 2 {
+		t.Fatalf("feedback exit = %d, want 2", code)
+	}
+	if requests != 0 {
+		t.Fatalf("requests = %d, want 0", requests)
+	}
+	if !strings.Contains(stderr.String(), "--last requires --export") {
+		t.Fatalf("stderr = %q, want a clear error", stderr.String())
+	}
+}
+
+func TestFeedbackLastMustBePositive(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: "cli-session-token"}
+	var stdout, stderr bytes.Buffer
+	code := runFeedbackCommand([]string{"--description", "A report", "--export", "claude", "--last", "-1", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, "1.2.3")
+	if code != 2 {
+		t.Fatalf("feedback exit = %d, want 2", code)
+	}
+	if requests != 0 {
+		t.Fatalf("requests = %d, want 0", requests)
+	}
+	if !strings.Contains(stderr.String(), "--last must be a positive number of turns") {
+		t.Fatalf("stderr = %q, want a clear error", stderr.String())
 	}
 }

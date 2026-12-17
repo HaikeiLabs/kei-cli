@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -68,9 +69,11 @@ type claudeTranscriptLocator struct {
 func (claudeTranscriptLocator) Kind() string { return "claude" }
 
 // encodeClaudeProjectDir mirrors Claude Code's project-directory encoding:
-// every path separator becomes a dash.
+// every path separator, underscore, and dot becomes a dash (HAI-1443: a
+// project directory like /Users/x/code/iam_pedro is stored under
+// -Users-x-code-iam-pedro, so encoding only the separators misses it).
 func encodeClaudeProjectDir(dir string) string {
-	return strings.ReplaceAll(filepath.ToSlash(dir), "/", "-")
+	return strings.NewReplacer("/", "-", "_", "-", ".", "-").Replace(filepath.ToSlash(dir))
 }
 
 func (l claudeTranscriptLocator) Locate(ctx context.Context, sessionID string) (string, error) {
@@ -318,6 +321,71 @@ func opencodeSessionTime(s *opencodeSession) int64 {
 		}
 	}
 	return 0
+}
+
+// trimTranscriptTurns trims the transcript file at path in place, keeping the
+// newest turns. When last > 0 only the last `last` turns (lines) are kept.
+// Independently, when the file is larger than budget bytes, the oldest turns
+// are dropped until the newest turns that fit remain. It returns the number of
+// turns dropped by the size budget: the --last selection is intentional, not
+// an over-limit trim, so it is not counted. Every transcript the export
+// produces is line-oriented (one turn per line), whatever the harness kind.
+func trimTranscriptTurns(path string, last int, budget int64) (int, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return 0, fmt.Errorf("read transcript: %w", err)
+	}
+	trimmed, removed := trimTranscriptContent(content, last, budget)
+	if removed == 0 && bytes.Equal(trimmed, content) {
+		return 0, nil
+	}
+	if err := os.WriteFile(path, trimmed, 0o600); err != nil {
+		return 0, fmt.Errorf("write trimmed transcript: %w", err)
+	}
+	return removed, nil
+}
+
+// trimTranscriptContent keeps the newest turns of a line-oriented transcript.
+// A turn is one line, including its newline. When last > 0, only the last
+// `last` lines are kept. Independently, when the kept content exceeds budget
+// bytes, the oldest lines are dropped until it fits; the newest line is always
+// kept, even when it alone exceeds the budget (the request-size check then
+// reports the file as over the limit rather than uploading an empty file). It
+// returns the trimmed content and how many lines the budget dropped.
+func trimTranscriptContent(content []byte, last int, budget int64) ([]byte, int) {
+	lines := splitTranscriptLines(content)
+	if last > 0 && len(lines) > last {
+		lines = lines[len(lines)-last:]
+	}
+	kept := 0
+	total := int64(0)
+	for kept < len(lines) {
+		size := int64(len(lines[len(lines)-1-kept]))
+		if total+size > budget && kept > 0 {
+			break
+		}
+		total += size
+		kept++
+	}
+	removed := len(lines) - kept
+	return []byte(strings.Join(lines[len(lines)-kept:], "")), removed
+}
+
+// splitTranscriptLines splits content into turn lines, each keeping its
+// trailing newline (the last line may be without one). Joining the result
+// reproduces the original content byte for byte.
+func splitTranscriptLines(content []byte) []string {
+	var lines []string
+	for len(content) > 0 {
+		index := bytes.IndexByte(content, '\n')
+		if index < 0 {
+			lines = append(lines, string(content))
+			break
+		}
+		lines = append(lines, string(content[:index+1]))
+		content = content[index+1:]
+	}
+	return lines
 }
 
 // redactSessionFile reads the transcript at path, redacts it, and writes the

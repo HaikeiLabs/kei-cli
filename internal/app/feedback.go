@@ -21,6 +21,12 @@ import (
 
 const maxFeedbackRequestBytes = 4 << 20
 
+// maxTranscriptBytes is the trim budget for one exported transcript: the 4 MiB
+// request limit minus headroom for the multipart form fields and the encoding
+// overhead around the evidence parts, so a transcript trimmed to it always
+// leaves room for the rest of the request.
+const maxTranscriptBytes = maxFeedbackRequestBytes - 64<<10
+
 // feedbackStdinIsTerminal reports whether stdin is an interactive terminal.
 // Package-level like feedbackTranscriptDeps so tests can fake a TTY; the
 // production value reuses the shared isTerminalReader check.
@@ -53,6 +59,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 	var sessions feedbackFiles
 	lc.fs.Var(&sessions, "session", "attach a session transcript file (repeatable), or a single session ID (uuid or exact name) when --export is set")
 	export := lc.fs.String("export", "", "locate and attach a redacted harness transcript: claude, claude-desktop, codex, or opencode")
+	last := lc.fs.Int("last", 0, "with --export, attach only the last N turns of the transcript")
 	if rc, ok := parseLeaf(lc, args); !ok {
 		return rc
 	}
@@ -71,6 +78,14 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 
 	if *export != "" && *export != "claude" && *export != "claude-desktop" && *export != "codex" && *export != "opencode" {
 		fmt.Fprintln(stderr, "feedback: --export must be claude, claude-desktop, codex, or opencode")
+		return 2
+	}
+	if *last < 0 {
+		fmt.Fprintln(stderr, "feedback: --last must be a positive number of turns")
+		return 2
+	}
+	if *last > 0 && *export == "" {
+		fmt.Fprintln(stderr, "feedback: --last requires --export")
 		return 2
 	}
 
@@ -148,6 +163,17 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 			return 1
 		}
 		cleanups = append(cleanups, cleanup)
+		// Trim the transcript to the requested number of turns and to the
+		// request size budget before the upload is built. Oversized transcripts
+		// keep their newest turns; the dropped-oldest count is reported.
+		budgetRemoved, err := trimTranscriptTurns(path, *last, maxTranscriptBytes)
+		if err != nil {
+			fmt.Fprintf(stderr, "feedback: %v\n", err)
+			return 1
+		}
+		if budgetRemoved > 0 {
+			fmt.Fprintf(stdout, "Trimmed %d oldest turns to fit 4 MiB\n", budgetRemoved)
+		}
 		redactionCountsByPath[path] = counts
 		displayNameByPath[path] = sourceName
 		if leak {
