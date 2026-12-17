@@ -102,6 +102,10 @@ func confirmAction(stdin io.Reader, stderr io.Writer, yes, interactive bool, act
 // stops at the first non-flag argument, so the leading positionals are pulled
 // out first and any trailing ones are read back from flags.Args().
 func parsePositionals(flags *flag.FlagSet, args []string, n int) ([]string, error) {
+	// Move the flags to the front first: the flag package stops parsing at
+	// the first positional argument, so flags typed after a positional would
+	// otherwise be dropped (HAI-1442).
+	args = reorderInterspersedArgs(flags, args)
 	var pos []string
 	i := 0
 	for i < len(args) && len(pos) < n && !strings.HasPrefix(args[i], "-") {
