@@ -43,10 +43,12 @@ func TestAutogroupHelpText(t *testing.T) {
 		want := `Usage: kei groups <command> [flags]
 
 Commands:
-  list     List groups
-  create   Create a group
-  delete   Delete a group
-  members  Manage group members
+  list      List groups
+  create    Create a group
+  delete    Delete a group
+  update    Update a group
+  children  Manage child groups
+  members   Manage group members
 
 The built-in subjects autogroup:member (everyone in the workspace) and
 autogroup:admin (org owners and admins, and workspace admins) are roles,
