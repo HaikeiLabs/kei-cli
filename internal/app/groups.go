@@ -40,6 +40,8 @@ var groupsGroup = commandGroup{
 		{name: "list", summary: "List groups"},
 		{name: "create", summary: "Create a group"},
 		{name: "delete", summary: "Delete a group"},
+		{name: "update", summary: "Update a group"},
+		{name: "children", summary: "Manage child groups"},
 		{name: "members", summary: "Manage group members"},
 	},
 	// ADR-049: the seeded members/admins groups are gone. The only built-in
@@ -61,6 +63,10 @@ func runGroupsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 		return runGroupsList(rest, stdout, stderr, client, store)
 	case "create":
 		return runGroupsCreate(rest, stdout, stderr, stdin, client, store)
+	case "update":
+		return runGroupsUpdate(rest, stdout, stderr, client, store)
+	case "children":
+		return runGroupsChildren(rest, stdout, stderr, stdin, client, store)
 	case "delete":
 		return runGroupsDelete(rest, stdout, stderr, stdin, client, store)
 	case "members":
