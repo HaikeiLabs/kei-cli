@@ -90,3 +90,18 @@ func TestLeafHelpAuditDecrypt(t *testing.T) {
 
 	runLeafCases(t, tests)
 }
+
+// TestLeafHelpAuditQueryExport drives audit query and audit export through
+// Main and verifies standardised help and unknown-flag errors.
+func TestLeafHelpAuditQueryExport(t *testing.T) {
+	tests := []leafCase{
+		{command: "audit", args: []string{"query", "-h"}, wantCode: 0, wantOut: "Usage: kei audit query [flags]"},
+		{command: "audit", args: []string{"query", "--definitely-unknown"}, wantCode: 2, wantErr: "Usage: kei audit query [flags]"},
+		{command: "audit", args: []string{"export", "-h"}, wantCode: 0, wantOut: "Usage: kei audit export [flags]"},
+		{command: "audit", args: []string{"export", "--definitely-unknown"}, wantCode: 2, wantErr: "Usage: kei audit export [flags]"},
+		{command: "audit", args: []string{"-h"}, wantCode: 0, wantOut: "query"},
+		{command: "audit", args: []string{"-h"}, wantCode: 0, wantOut: "export"},
+	}
+
+	runLeafCases(t, tests)
+}

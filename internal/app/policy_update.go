@@ -1,7 +1,6 @@
 package app
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -105,8 +104,7 @@ func runPolicyUpdate(args []string, stdout, stderr io.Writer, client *http.Clien
 		return 1
 	}
 	if *jsonOutput {
-		writeIndentedJSON(stdout, payload)
-		return 0
+		return writeIndentedJSON(stdout, stderr, "policy update", payload)
 	}
 	var updated policy
 	if err := json.Unmarshal(payload, &updated); err != nil {
@@ -220,8 +218,7 @@ func runPolicyExplain(args []string, stdout, stderr io.Writer, client *http.Clie
 		return 1
 	}
 	if *jsonOutput {
-		writeIndentedJSON(stdout, payload)
-		return 0
+		return writeIndentedJSON(stdout, stderr, "policy explain", payload)
 	}
 	var decision policyDecision
 	if err := json.Unmarshal(payload, &decision); err != nil {
@@ -311,14 +308,4 @@ func printPolicyHTTPHint(stderr io.Writer, err error, notFound string) {
 			fmt.Fprintf(stderr, "Hint: %s\n", notFound)
 		}
 	}
-}
-
-func writeIndentedJSON(w io.Writer, payload []byte) {
-	var pretty bytes.Buffer
-	if err := json.Indent(&pretty, payload, "", "  "); err != nil {
-		_, _ = w.Write(payload)
-		return
-	}
-	pretty.WriteByte('\n')
-	_, _ = pretty.WriteTo(w)
 }

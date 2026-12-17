@@ -109,6 +109,8 @@ func hasActiveKeys(client *http.Client, baseURL, token, orgID string) (bool, err
 var auditGroup = commandGroup{
 	name: "audit",
 	commands: []groupCommand{
+		{name: "query", summary: "Search audit records for a workspace"},
+		{name: "export", summary: "Export a workspace's audit records"},
 		{name: "keys", summary: "Manage audit encryption keys"},
 		{name: "decrypt", summary: "Decrypt an audit record"},
 	},
@@ -120,6 +122,10 @@ func runAuditCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 		return code
 	}
 	switch sub {
+	case "query":
+		return runAuditQueryCommand(rest, stdout, stderr, client, store)
+	case "export":
+		return runAuditExportCommand(rest, stdout, stderr, client, store)
 	case "keys":
 		return runAuditKeysCommand(rest, stdout, stderr, stdin, client, store)
 	case "decrypt":
