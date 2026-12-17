@@ -394,6 +394,10 @@ List a workspace's groups, for example to find a group's ID by name:
 
 ```sh
 kei groups list --workspace e2e --json
+kei groups update e2e-analysts --description "Analytics team" --workspace e2e --json
+kei groups children list e2e-analysts --workspace e2e --json
+kei groups children add e2e-analysts child-group --workspace e2e --yes
+kei groups children remove e2e-analysts child-group --workspace e2e --yes
 ```
 
 Organization owners and admins can manage service principals. The organization
