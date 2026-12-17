@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1766,5 +1768,72 @@ func TestExchangeDeviceAuthorizationUnrecognizedBody(t *testing.T) {
 	}
 	if sErr.StatusCode != 400 {
 		t.Errorf("StatusCode = %d, want 400", sErr.StatusCode)
+	}
+}
+
+func TestBotInitNextStepOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/workspaces") {
+			_, _ = w.Write([]byte(`[{"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","name":"workspace"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"installation-123"}`))
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: workspaceTestToken()}
+	want := "This installation has no agent yet. Next: kei bot credential --installation installation-123 --workspace workspace | <your secret manager>  (creates its default agent)"
+	for _, jsonMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", jsonMode), func(t *testing.T) {
+			args := []string{"--platform", "discord", "--name", "bot", "--workspace", "workspace"}
+			if jsonMode {
+				args = append(args, "--json")
+			}
+			var out, errout bytes.Buffer
+			if code := runBotInitCommand(args, &out, &errout, server.Client(), store); code != 0 {
+				t.Fatalf("exit %d: %s", code, errout.String())
+			}
+			if jsonMode {
+				var got map[string]string
+				if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got["installation_id"] != "installation-123" || got["next_step"] != want {
+					t.Errorf("output: %s", out.String())
+				}
+			} else if !strings.Contains(out.String(), "installation ID: installation-123") || !strings.Contains(out.String(), want) {
+				t.Errorf("output: %s", out.String())
+			}
+		})
+	}
+}
+
+func TestBotStatusIdentifiesInstallationAndAgent(t *testing.T) {
+	for _, agent := range []string{"", "agent-123"} {
+		t.Run("agent="+agent, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789012","agent_id":%q,"status":"pending","binding_status":"unverified"}`, agent)
+			}))
+			defer server.Close()
+			t.Setenv("KEI_WEB_URL", server.URL)
+			store := &memoryCredentialStore{server: server.URL, token: testCLIToken}
+			var out, errout bytes.Buffer
+			if code := runBotStatusCommand([]string{"--installation", "12345678-1234-1234-1234-123456789012"}, &out, &errout, server.Client(), store); code != 0 {
+				t.Fatalf("exit %d: %s", code, errout.String())
+			}
+			var got map[string]any
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["installation_id"] != "12345678-1234-1234-1234-123456789012" {
+				t.Errorf("installation ID missing: %s", out.String())
+			}
+			if agent != "" && got["agent_id"] != agent {
+				t.Errorf("agent missing: %s", out.String())
+			}
+			if agent == "" && !strings.Contains(out.String(), "none yet; run kei bot credential") {
+				t.Errorf("guidance missing: %s", out.String())
+			}
+		})
 	}
 }

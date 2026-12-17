@@ -13,6 +13,7 @@ import (
 
 type runtimeInstallationStatus struct {
 	ID              string         `json:"id"`
+	AgentID         string         `json:"agent_id"`
 	Platform        string         `json:"platform,omitempty"`
 	DisplayName     string         `json:"display_name,omitempty"`
 	Ephemeral       bool           `json:"ephemeral"`
@@ -65,7 +66,15 @@ func runBotStatusCommand(args []string, stdout, stderr io.Writer, client *http.C
 		fmt.Fprintf(stderr, "bot status: %v\n", err)
 		return 1
 	}
-	if err := json.NewEncoder(stdout).Encode(status); err != nil {
+	output := struct {
+		*runtimeInstallationStatus
+		InstallationID string `json:"installation_id"`
+		AgentNextStep  string `json:"agent_next_step,omitempty"`
+	}{runtimeInstallationStatus: status, InstallationID: status.ID}
+	if status.AgentID == "" {
+		output.AgentNextStep = "none yet; run kei bot credential"
+	}
+	if err := json.NewEncoder(stdout).Encode(output); err != nil {
 		fmt.Fprintf(stderr, "bot status: write response: %v\n", err)
 		return 1
 	}
