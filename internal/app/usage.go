@@ -77,6 +77,17 @@ func registerUsage(area string, order int, usage, summary string) usageEntry {
 // own file like every other entry.
 var usageHelp = registerUsage(usageAreaOther, 170, "kei help", "print this help")
 
+// sortUsageEntries sorts entries the way one area prints them: by order,
+// then usage text.
+func sortUsageEntries(entries []usageEntry) {
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].order != entries[j].order {
+			return entries[i].order < entries[j].order
+		}
+		return entries[i].usage < entries[j].usage
+	})
+}
+
 // usageAreas groups the registered entries by area, in area print order,
 // then entry order, then usage text.
 func usageAreas() []usageArea {
@@ -90,15 +101,18 @@ func usageAreas() []usageArea {
 		if len(entries) == 0 {
 			continue
 		}
-		sort.Slice(entries, func(i, j int) bool {
-			if entries[i].order != entries[j].order {
-				return entries[i].order < entries[j].order
-			}
-			return entries[i].usage < entries[j].usage
-		})
+		sortUsageEntries(entries)
 		areas = append(areas, usageArea{title: title, entries: entries, note: usageAreaNotes[title]})
 	}
 	return areas
+}
+
+// usageEntryText renders one entry's help line, newline included.
+func usageEntryText(e usageEntry) string {
+	if e.summary != "" {
+		return fmt.Sprintf("  %s — %s\n", e.usage, e.summary)
+	}
+	return fmt.Sprintf("  %s\n", e.usage)
 }
 
 // PrintUsage writes kei help, grouped by area, to w.
@@ -108,11 +122,7 @@ func PrintUsage(w io.Writer) {
 	for _, area := range usageAreas() {
 		fmt.Fprintf(w, "\n%s:\n", area.title)
 		for _, entry := range area.entries {
-			if entry.summary != "" {
-				fmt.Fprintf(w, "  %s — %s\n", entry.usage, entry.summary)
-			} else {
-				fmt.Fprintf(w, "  %s\n", entry.usage)
-			}
+			fmt.Fprint(w, usageEntryText(entry))
 		}
 		if area.note != "" {
 			fmt.Fprintln(w, area.note)

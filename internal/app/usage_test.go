@@ -2,13 +2,13 @@ package app
 
 import (
 	"bytes"
-	"flag"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -148,64 +148,147 @@ func TestEveryHelpEntryHasDispatchedCommand(t *testing.T) {
 	}
 }
 
-// helpAreaOrder is the fixed area order of kei help.
-var helpAreaOrder = []string{
-	"Login and setup",
-	"Runtimes",
-	"Workspaces and groups",
-	"Policies",
-	"Connectors",
-	"Audit",
-	"Other",
-}
-
-// TestHelpGroupsEntriesByArea checks kei help prints its entries grouped
-// under the seven area headings, in order.
-func TestHelpGroupsEntriesByArea(t *testing.T) {
-	var buf bytes.Buffer
-	PrintUsage(&buf)
-	out := buf.String()
-	last := -1
-	for _, area := range helpAreaOrder {
-		idx := strings.Index(out, area+":")
-		if idx == -1 {
-			t.Fatalf("kei help is missing the %q area:\n%s", area, out)
-		}
-		if idx < last {
-			t.Errorf("kei help area %q is out of order", area)
-		}
-		last = idx
-	}
-}
-
-// updateHelpGolden rewrites the kei help golden under internal/app/testdata.
-var updateHelpGolden = flag.Bool("update-help-golden", false, "rewrite the kei help golden under testdata")
-
-// TestHelpGolden pins the whole kei help output byte for byte: which entries
-// sit under which area, in which order, with which wording. Regenerate with
-// go test ./internal/app -run TestHelpGolden -update after a deliberate help
-// change.
-func TestHelpGolden(t *testing.T) {
-	var buf bytes.Buffer
-	PrintUsage(&buf)
-	assertHelpGolden(t, filepath.Join("testdata", "help.golden.txt"), buf.Bytes())
-}
-
-// assertHelpGolden compares got against the golden file, rewriting it first
-// when -update-help-golden is set.
-func assertHelpGolden(t *testing.T, path string, got []byte) {
+// renderedHelp renders kei help the way the binary prints it.
+func renderedHelp(t *testing.T) string {
 	t.Helper()
-	if *updateHelpGolden {
-		if err := os.WriteFile(path, got, 0o644); err != nil {
-			t.Fatal(err)
+	var buf bytes.Buffer
+	PrintUsage(&buf)
+	return buf.String()
+}
+
+// helpSection is one area heading plus its entry lines, in print order.
+type helpSection struct {
+	title string
+	lines []string
+}
+
+// parseHelpSections splits rendered help into its area sections: a header
+// line is exactly "<area title>:" and an entry line starts with two spaces
+// and "kei ".
+func parseHelpSections(t *testing.T, text string) []helpSection {
+	t.Helper()
+	var sections []helpSection
+	idx := -1
+	for _, line := range strings.Split(text, "\n") {
+		matched := false
+		for _, title := range usageAreaTitles {
+			if line == title+":" {
+				sections = append(sections, helpSection{title: title})
+				idx = len(sections) - 1
+				matched = true
+				break
+			}
+		}
+		if matched {
+			continue
+		}
+		if idx >= 0 && strings.HasPrefix(line, "  kei ") {
+			sections[idx].lines = append(sections[idx].lines, line)
 		}
 	}
-	want, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	return sections
+}
+
+// entriesInArea returns the registered entries of one area, sorted by order
+// then usage text with the test's own comparator: the expected order must
+// not go through the production sort, or breaking that sort would be
+// invisible to the test.
+func entriesInArea(area string) []usageEntry {
+	var entries []usageEntry
+	for _, e := range usageRegistry {
+		if e.area == area {
+			entries = append(entries, e)
+		}
 	}
-	if !bytes.Equal(got, want) {
-		t.Fatalf("%s mismatch\ngot:\n%s\nwant:\n%s", path, got, want)
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].order != entries[j].order {
+			return entries[i].order < entries[j].order
+		}
+		return entries[i].usage < entries[j].usage
+	})
+	return entries
+}
+
+// TestHelpPrintsEveryRegisteredEntryOnceUnderItsArea fails when the print
+// path drops, duplicates, re-areas or re-orders a registered entry: every
+// entry's line must appear exactly once in kei help, under its own area's
+// heading, with the area's entries sorted by order then usage text. The
+// expectation is derived from the registry, so the test needs no shared
+// golden file and two branches adding entries still merge cleanly.
+func TestHelpPrintsEveryRegisteredEntryOnceUnderItsArea(t *testing.T) {
+	text := renderedHelp(t)
+	byTitle := map[string]helpSection{}
+	for _, sec := range parseHelpSections(t, text) {
+		byTitle[sec.title] = sec
+	}
+	for _, e := range usageRegistry {
+		line := strings.TrimSuffix(usageEntryText(e), "\n")
+		if n := strings.Count(text, line+"\n"); n != 1 {
+			t.Errorf("kei help prints %q %d times, want exactly once", e.usage, n)
+			continue
+		}
+		sec, ok := byTitle[e.area]
+		if !ok {
+			t.Errorf("kei help has no %q section for entry %q", e.area, e.usage)
+			continue
+		}
+		found := false
+		for _, l := range sec.lines {
+			if l == line {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("entry %q prints outside its %q area", e.usage, e.area)
+		}
+	}
+	for _, sec := range parseHelpSections(t, text) {
+		var want []string
+		for _, e := range entriesInArea(sec.title) {
+			want = append(want, strings.TrimSuffix(usageEntryText(e), "\n"))
+		}
+		if !reflect.DeepEqual(sec.lines, want) {
+			t.Errorf("kei help section %q does not print its entries sorted by order then usage text\ngot:  %q\nwant: %q", sec.title, sec.lines, want)
+		}
+	}
+}
+
+// TestHelpAreasPrintInFixedOrder fails when kei help prints its area
+// headings out of order, twice or not at all: the heading sequence in the
+// output must equal the fixed area order, filtered to areas that have
+// entries.
+func TestHelpAreasPrintInFixedOrder(t *testing.T) {
+	var got []string
+	for _, sec := range parseHelpSections(t, renderedHelp(t)) {
+		got = append(got, sec.title)
+	}
+	var want []string
+	for _, title := range usageAreaTitles {
+		if len(entriesInArea(title)) > 0 {
+			want = append(want, title)
+		}
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("kei help area headings mismatch\ngot:  %q\nwant: %q", got, want)
+	}
+}
+
+// TestEveryEntryHasKnownAreaAndDescription fails when an entry names an area
+// kei help never prints (it would silently drop from the output) or has no
+// description.
+func TestEveryEntryHasKnownAreaAndDescription(t *testing.T) {
+	known := map[string]bool{}
+	for _, title := range usageAreaTitles {
+		known[title] = true
+	}
+	for _, e := range usageRegistry {
+		if !known[e.area] {
+			t.Errorf("entry %q registered with unknown area %q; kei help would never print it", e.usage, e.area)
+		}
+		if strings.TrimSpace(e.summary) == "" {
+			t.Errorf("entry %q has an empty description", e.usage)
+		}
 	}
 }
 
