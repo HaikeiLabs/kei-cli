@@ -213,6 +213,15 @@ func TestProxyBundleFetchScriptContract(t *testing.T) {
 	}
 }
 
+// TestProxyBundleFetchVerifiesChecksum runs the shell test, so make test and
+// the Go test workflow cover checksum verification of the bundled archives.
+func TestProxyBundleFetchVerifiesChecksum(t *testing.T) {
+	scriptPath := filepath.Join(findRepoRoot(t), "scripts", "test-fetch-proxy.sh")
+	if out, err := exec.Command("bash", scriptPath).CombinedOutput(); err != nil {
+		t.Fatalf("test-fetch-proxy.sh failed: %v\n%s", err, out)
+	}
+}
+
 // TestKeiProxyPinMeetsMinimum guards the bundled kei-proxy floor: kei upgrade
 // installs the pinned proxy, and policies need operation-id grants (0.11+),
 // platform connector config (0.12.2), and model config that returns a secret

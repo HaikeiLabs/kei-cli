@@ -1122,10 +1122,13 @@ the `KEI_PROXY_VERSION` file at the repo root. During the release,
 `s3://kei-cli-releases/kei-proxy/<version>/kei-proxy_<version>_<OS>_<ARCH>.tar.gz`
 using the runner's IRSA identity. `<OS>` is `macOS` or `Linux`, `<ARCH>` is
 `x86_64` or `arm64`, and `<version>` has no leading `v`, even when the pin
-does. The Release job fails early if that proxy release does not exist, and
-again if the fetched binary's `--version` does not match the pin. A CI
-workflow (`verify-proxy-pin.yaml`) checks the same on every PR so the pin
-cannot drift unnoticed.
+does. Each archive is checked against its SHA-256 in
+`kei-proxy_<version>_checksums.txt` from the same directory before it is
+extracted; a missing file, a missing line or a mismatch fails the fetch. The
+Release job fails early if that proxy release does not exist, and again if
+the fetched binary's `--version` does not match the pin. A CI workflow
+(`verify-proxy-pin.yaml`) checks the same on every PR so the pin cannot drift
+unnoticed.
 
 **To bump the pin** when a new kei-proxy is released, edit the
 `KEI_PROXY_VERSION` file at the repo root and change the version string
