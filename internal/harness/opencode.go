@@ -232,9 +232,12 @@ func opencodeNonPrompting(config []byte) bool {
 }
 
 // opencodePlugin is the audit hook Kei installs for OpenCode, written against
-// the @opencode-ai/plugin 1.19 Hooks interface. tool.execute.before/after
-// receive (input, output): input carries tool/sessionID/callID, the before
-// output carries the args and the after input carries them again.
+// the @opencode-ai/plugin Hooks interface. The default module wrapper is
+// required by OpenCode's plugin loader; V1 calls server(), while V2 calls
+// setup(). Keep the hook implementation in server for the V1 tool hooks.
+// tool.execute.before/after receive (input, output): input carries
+// tool/sessionID/callID, the before output carries the args and the after
+// input carries them again.
 // permission.ask receives the Permission (id, type, sessionID, callID) and its
 // output status. Session lifecycle and permission replies arrive only as bus
 // events on the event hook: session.created, session.idle and session.deleted
@@ -260,12 +263,17 @@ const onEvent = (event) => {
   asks.delete(p.permissionID);
   void report({ phase: 'permission_reply', tool_name: ask.tool_name, session_id: p.sessionID, tool_use_id: ask.tool_use_id, native_decision: replies[p.response] ?? 'unknown' });
 };
-export const KeiAudit = async () => ({
+const KeiAudit = async () => ({
   'tool.execute.before': async (input, output) => { void report({ phase: 'pre', tool_name: input?.tool, session_id: input?.sessionID, tool_use_id: input?.callID, tool_input: output?.args }); },
   'tool.execute.after': async (input, output) => { void report({ phase: 'post', tool_name: input?.tool, session_id: input?.sessionID, tool_use_id: input?.callID, tool_input: input?.args }); },
   'permission.ask': async (input, output) => { remember(input); void report({ phase: 'ask', tool_name: input?.type, session_id: input?.sessionID, tool_use_id: input?.callID, native_decision: output?.status }); },
   event: async (input) => { try { onEvent(input?.event); } catch {} },
 });
+export default {
+  id: 'kei.opencode-audit',
+  server: KeiAudit,
+  setup() {},
+};
 `
 
 // SkillDirs is the skills folder of the resolved OpenCode config dir
