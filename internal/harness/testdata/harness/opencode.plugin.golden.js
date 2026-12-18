@@ -14,9 +14,14 @@ const onEvent = (event) => {
   asks.delete(p.permissionID);
   void report({ phase: 'permission_reply', tool_name: ask.tool_name, session_id: p.sessionID, tool_use_id: ask.tool_use_id, native_decision: replies[p.response] ?? 'unknown' });
 };
-export const KeiAudit = async () => ({
+const KeiAudit = async () => ({
   'tool.execute.before': async (input, output) => { void report({ phase: 'pre', tool_name: input?.tool, session_id: input?.sessionID, tool_use_id: input?.callID, tool_input: output?.args }); },
   'tool.execute.after': async (input, output) => { void report({ phase: 'post', tool_name: input?.tool, session_id: input?.sessionID, tool_use_id: input?.callID, tool_input: input?.args }); },
   'permission.ask': async (input, output) => { remember(input); void report({ phase: 'ask', tool_name: input?.type, session_id: input?.sessionID, tool_use_id: input?.callID, native_decision: output?.status }); },
   event: async (input) => { try { onEvent(input?.event); } catch {} },
 });
+export default {
+  id: 'kei.opencode-audit',
+  server: KeiAudit,
+  setup() {},
+};

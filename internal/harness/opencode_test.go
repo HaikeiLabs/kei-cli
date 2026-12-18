@@ -332,6 +332,10 @@ func TestOpencodePluginForwardsParserFields(t *testing.T) {
 	js := string(plugin)
 
 	for _, want := range []string{
+		"export default {",
+		"id: 'kei.opencode-audit'",
+		"server: KeiAudit",
+		"setup() {}",
 		"'tool.execute.before': async (input, output)",
 		"'tool.execute.after': async (input, output)",
 		"'permission.ask': async (input, output)",
