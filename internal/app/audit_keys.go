@@ -116,6 +116,14 @@ var auditGroup = commandGroup{
 	},
 }
 
+// usageAuditKeys holds the kei help entries for the kei audit keys
+// subcommands in this file.
+var usageAuditKeys = []usageEntry{
+	{usage: "kei audit keys create [--identity-out PATH] [--name NAME] [--force]", summary: "create an audit-args encryption identity"},
+	{usage: "kei audit keys list", summary: "list audit-args encryption keys"},
+	{usage: "kei audit keys disable KEY", summary: "disable an audit-args encryption key"},
+}
+
 func runAuditCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := auditGroup.dispatch(args, stdout, stderr)
 	if handled {

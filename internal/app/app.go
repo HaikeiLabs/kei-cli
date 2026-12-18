@@ -227,37 +227,18 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 	}
 }
 
-func PrintUsage(w io.Writer) {
-	fmt.Fprintln(w, "Kei CLI")
-	fmt.Fprintln(w, "\nUsage:\n  kei setup [--config PATH] [--control-plane-url URL] [--runtime-token TOKEN]\n  kei connect HARNESS [--workspace NAME] [--yes] (one-command harness setup)\n  kei runtime bootstrap [--config PATH] [--proxy-path PATH]\n  kei login [--no-browser] [--install-skills]\n  kei logout\n  kei upgrade [--version VERSION]\n  kei runtime update [inspect] [--json] (inspect desired, current and latest proxy versions)\n  kei bot list [--json] [--all]\n  kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE]\n  kei bot credential --installation ID --workspace WORKSPACE [--rotate]\n  kei bot agents list|add|remove --installation ID [--agent ID] [--default]\n  kei bot status [NAME|--installation ID]\n  kei bot connections enable|disable [NAME|--installation ID] (let a cli bot use your own connected accounts; default: the bot on this machine)\n  kei bot update --installation ID --name NAME\n  kei bot delete INSTALLATION --yes\n  kei bot bind --installation ID\n  kei bot revoke|disable INSTALLATION [--workspace WORKSPACE] [--json] [--yes]\n  kei workspaces list [--json] | create --name NAME [--json] [--yes]\n  kei overview [--workspace NAME|ID] [--json] (workspace dashboard: runtimes, agents running now, trusted agents, gaps)\n  kei users list [--json] | get USER [--json] | create --email EMAIL [--name NAME] [--yes] | update USER [--email EMAIL] [--name NAME] [--yes] | resolve --email EMAIL [--json]\n  kei service-principals list [--json] | get NAME [--json] | create --name NAME [--description TEXT] [--yes] | update NAME [--description TEXT] [--disabled|--enabled] [--yes] | delete NAME --yes | bind NAME --installation ID --agent ID --workspace WORKSPACE [--yes] | unbind [NAME|--binding-id ID] --workspace WORKSPACE [--installation ID --agent ID] [--yes] | bindings list --workspace WORKSPACE [--json]\n  kei agents move AGENT --to-workspace WORKSPACE [--group NAME=move|copy|leave]... [--installation ID=move_all|detach]... [--dry-run] [--yes] [--json]\n  kei agents delete AGENT [--workspace WORKSPACE] [--yes] [--json]\n  kei users identities list USER [--json]\n  kei users remote-identities list USER [--json]\n  kei groups list --workspace WORKSPACE [--json] | create --name NAME --workspace WORKSPACE [--description TEXT] [--json] [--yes] | delete GROUP --workspace WORKSPACE [--yes] [--force]\n  kei groups update GROUP [--name NAME] [--description TEXT] --workspace WORKSPACE [--json]\n  kei groups children list|add|remove PARENT [CHILD] --workspace WORKSPACE [--json] [--yes]\n  kei groups members list GROUP [--workspace WORKSPACE] [--service-principals] [--json] | add GROUP USER [--workspace WORKSPACE] [--yes] | remove GROUP USER [--workspace WORKSPACE] [--yes] | add|remove GROUP --service-principal NAME --workspace WORKSPACE [--yes]\n  kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list|get|connect|reconnect|delete --workspace WORKSPACE | update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes\n  kei connectors manifests list|show CONNECTOR_ID [MANIFEST_ID] --workspace WORKSPACE [--json] | approve CONNECTOR_ID MANIFEST_ID --workspace WORKSPACE [--yes] (alias: tools)\n  kei connector-bindings list [--workspace WORKSPACE] [--agent AGENT_ID] [--page-size N] [--page-token TOKEN] [--json] | get BINDING_ID [--workspace WORKSPACE] [--json] | create --agent AGENT_ID --connector CONNECTOR_ID [--capabilities A,B] --workspace WORKSPACE [--json] | delete BINDING_ID --workspace WORKSPACE --yes (bindings are wiring only, never a permission gate)\n  kei access grant create --principal PRINCIPAL --target TARGET --ttl DURATION [--reason TEXT] [--workspace WORKSPACE] [--json]\n  kei access grant list [--workspace WORKSPACE] [--json]\n  kei access grant get GRANT_ID [--workspace WORKSPACE] [--json]\n  kei access grant revoke GRANT_ID --workspace WORKSPACE --yes\n  kei policy list|get|create|update|delete|test|explain|file|migration-report --workspace WORKSPACE (get/update/delete accept ID or name; create: --group GROUP --allow|--deny TARGET; update POLICY [--allow|--deny TARGET] [--enabled true|false] [--json]; test|explain: --as WHO TARGET; file [--out FILE]; migration-report: read-only dry run)\n  kei policies list|get|create|update|delete|import --workspace WORKSPACE (deprecated alias: use kei policy)\n  kei model-profiles list [--workspace WORKSPACE] [--json]\n  kei model-profiles get|create|update|delete|set-default [--workspace WORKSPACE] (PROFILE is an ID or name; API keys are read from stdin)\n  kei model-profiles assign PROFILE --workspace WORKSPACE --agent AGENT_ID\n  kei model-profiles assignment --workspace WORKSPACE --agent AGENT_ID [--json]\n  kei model-profiles unassign PROFILE --workspace WORKSPACE --agent AGENT_ID\n  kei model-profiles set-agent-default PROFILE --workspace WORKSPACE --agent AGENT_ID\n  kei model-profiles readiness PROFILE --workspace WORKSPACE\n  kei model-profiles test --endpoint URL | test PROFILE [--workspace WORKSPACE] (validates the endpoint like the console; no provider call)\n  kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json]\n  kei directory-sync get [--json] | set [--tenant-id G] [--client-id G] [--app-id G|--group-id G] [--dry-run=true|false] [--create-users=true|false] [--revoke=true|false] [--yes] | enable|disable [--yes] | report [--limit N] [--json]\n  kei diagnostics organization get [--json] | set --mode enabled|opt_in [--json] [--yes]\n  kei diagnostics agent --workspace WORKSPACE --agent AGENT_ID --opt-in=true|false [--json] [--yes]\n  kei diagnostics installation --installation INSTALLATION_ID --opt-in=true|false [--json] [--yes]\n  kei --version")
-	fmt.Fprintln(w, "  kei audit query [--workspace WORKSPACE] [--decision allow|deny] [--from TIME] [--to TIME] [--resource R] [--user USER] [--group G] [--agent AGENT] [--origin interactive|automation] [--limit N] [--offset N] [--json]")
-	fmt.Fprintln(w, "  kei audit export --workspace WORKSPACE [--format json|csv] [--from TIME] [--to TIME] [--wait [--out FILE]] [--json]")
-	fmt.Fprintln(w, "  kei audit keys create [--identity-out PATH] [--name NAME] [--force]")
-	fmt.Fprintln(w, "  kei audit keys list")
-	fmt.Fprintln(w, "  kei audit keys disable KEY")
-	fmt.Fprintln(w, "  kei audit decrypt --record ID --identity PATH (--out FILE | --stdout)")
-	fmt.Fprintln(w, "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md")
-	fmt.Fprintln(w, "  kei harness add|list|remove|sync [--installation ID] [--harness kind] [--dry-run | --check [--json]] [--install-skills]")
-	fmt.Fprintln(w, "  kei skills status (compares installed Haikei skills with the folders in HaikeiLabs/skills)")
-	fmt.Fprintln(w, "  kei skills update (updates the stale Haikei skills with npx skills update -g)")
-	fmt.Fprintln(w, "  kei skills add (installs the Haikei skills for the detected agents with npx skills add HaikeiLabs/skills -g)")
-	fmt.Fprintln(w, "  kei skills install [--harness KIND] [--dry-run] (installs the org skills the policy bundle permits, read through kei-proxy; also run by kei harness sync)")
-	fmt.Fprintln(w, "  kei harness sync --harness openwebui --url BASE_URL (read-only; admin token from OPENWEBUI_ADMIN_TOKEN; exit 1 on drift)")
-	fmt.Fprintln(w, "  kei docs [--base-url URL] (list docs pages)")
-	fmt.Fprintln(w, "  kei docs <slug> (print a docs page)")
-	fmt.Fprintln(w, "  kei doctor (checks the runtime service, heartbeat, harness hooks and policy bundle; exit 1 on any FAIL)")
-	fmt.Fprintln(w, "  kei runtime heartbeat")
-	fmt.Fprintln(w, "  kei runtime service install [--config PATH]")
-	fmt.Fprintln(w, "  kei runtime service uninstall")
-	fmt.Fprintln(w, "  kei runtime service status")
-	fmt.Fprintln(w, "  kei feedback --description TEXT [--file PATH] [--screenshot PATH] [--session PATH] [--export claude|claude-desktop|codex|opencode] [--yes] (--session: repeatable file paths, or one session ID with --export; --export claude-desktop takes --file ZIP_OR_CONVERSATIONS_JSON and --session UUID_OR_NAME; transcripts are redacted before upload)")
-	fmt.Fprintln(w, "  kei connectors update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes (change declared operations, not policy grants)")
-	fmt.Fprintln(w, "  kei connectors connect CONNECTOR_ID --workspace WORKSPACE [--no-browser] (connect a per-user OAuth connector)")
-	fmt.Fprintln(w, "  kei connectors templates [--json] (list connector template IDs, kinds and labels)")
+// usageVersion is the kei help entry for kei --version.
+var usageVersion = []usageEntry{
+	{usage: "kei --version", summary: "print the version"},
 }
 
 func printVersion(w io.Writer, version string) {
 	fmt.Fprintf(w, "kei %s\n", version)
+}
+
+// usageLogin is the kei help entry for kei login.
+var usageLogin = []usageEntry{
+	{usage: "kei login [--no-browser] [--install-skills]", summary: "log in to Kei with a browser approval"},
 }
 
 func runLoginCommand(version string, args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
@@ -354,6 +335,11 @@ func runAccessCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 	}
 }
 
+// usageBotCredential is the kei help entry for kei bot credential.
+var usageBotCredential = []usageEntry{
+	{usage: "kei bot credential --installation ID --workspace WORKSPACE [--rotate]", summary: "print the runtime credential for a secret manager"},
+}
+
 func runBotCredentialCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "credential", "Manage bot credentials", stdout, stderr)
 	installation := installationFlag(lc.fs)
@@ -426,6 +412,11 @@ func writerIsTerminal(w io.Writer) bool {
 	}
 	info, err := file.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
+// usageBotInit is the kei help entry for kei bot init.
+var usageBotInit = []usageEntry{
+	{usage: "kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE]", summary: "create a new runtime installation"},
 }
 
 func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {

@@ -71,6 +71,15 @@ var skillsGroup = commandGroup{
 	},
 }
 
+// usageSkills holds the kei help entries for the kei skills subcommands in
+// this file.
+var usageSkills = []usageEntry{
+	{usage: "kei skills status", summary: "compares installed Haikei skills with the folders in HaikeiLabs/skills"},
+	{usage: "kei skills update", summary: "updates the stale Haikei skills with npx skills update -g"},
+	{usage: "kei skills add", summary: "installs the Haikei skills for the detected agents with npx skills add HaikeiLabs/skills -g"},
+	{usage: "kei skills install [--harness KIND] [--dry-run]", summary: "installs the org skills the policy bundle permits, read through kei-proxy; also run by kei harness sync"},
+}
+
 func runSkillsCommand(args []string, stdout, stderr io.Writer, client *http.Client) int {
 	sub, rest, code, handled := skillsGroup.dispatch(args, stdout, stderr)
 	if handled {

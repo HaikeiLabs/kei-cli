@@ -35,6 +35,14 @@ var serviceGroup = commandGroup{
 	},
 }
 
+// usageRuntimeService holds the kei help entries for the kei runtime service
+// subcommands in this file.
+var usageRuntimeService = []usageEntry{
+	{usage: "kei runtime service install [--config PATH]", summary: "install the runtime service (launchd or systemd)"},
+	{usage: "kei runtime service uninstall", summary: "uninstall the runtime service"},
+	{usage: "kei runtime service status", summary: "show the runtime service status"},
+}
+
 func runServiceCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := serviceGroup.dispatch(args, stdout, stderr)
 	if handled {

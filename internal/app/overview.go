@@ -67,6 +67,11 @@ var overviewGapOrder = []string{
 // workspace, the default) and prints the dashboard tiles and, when the
 // response carries them, each gap with its count. --json prints the raw
 // response body.
+// usageOverview is the kei help entry for kei overview.
+var usageOverview = []usageEntry{
+	{usage: "kei overview [--workspace NAME|ID] [--json]", summary: "workspace dashboard: runtimes, agents running now, trusted agents, gaps"},
+}
+
 func runOverviewCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("", "overview", "Show the workspace dashboard: runtimes, agents running now, trusted agents and gaps", stdout, stderr)
 	workspace := workspaceFlag(lc.fs)

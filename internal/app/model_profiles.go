@@ -265,6 +265,19 @@ var modelProfilesGroup = commandGroup{
 	},
 }
 
+// usageModelProfiles holds the kei help entries for the kei model-profiles
+// subcommands in this file.
+var usageModelProfiles = []usageEntry{
+	{usage: "kei model-profiles list [--workspace WORKSPACE] [--json]", summary: "list model profiles"},
+	{usage: "kei model-profiles get|create|update|delete|set-default [--workspace WORKSPACE]", summary: "manage model profiles (PROFILE is an ID or name; API keys are read from stdin)"},
+	{usage: "kei model-profiles assign PROFILE --workspace WORKSPACE --agent AGENT_ID", summary: "assign a model profile to an agent"},
+	{usage: "kei model-profiles assignment --workspace WORKSPACE --agent AGENT_ID [--json]", summary: "show an agent's model profile assignment"},
+	{usage: "kei model-profiles unassign PROFILE --workspace WORKSPACE --agent AGENT_ID", summary: "remove an agent's model profile assignment"},
+	{usage: "kei model-profiles set-agent-default PROFILE --workspace WORKSPACE --agent AGENT_ID", summary: "set an agent's default model profile"},
+	{usage: "kei model-profiles readiness PROFILE --workspace WORKSPACE", summary: "check a profile's credential readiness"},
+	{usage: "kei model-profiles test --endpoint URL | test PROFILE [--workspace WORKSPACE]", summary: "validates the endpoint like the console; no provider call"},
+}
+
 func runModelProfilesCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := modelProfilesGroup.dispatch(args, stdout, stderr)
 	if handled {

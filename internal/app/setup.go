@@ -24,6 +24,11 @@ type runtimeIdentity struct {
 	BindingStatus string `json:"binding_status"`
 }
 
+// usageSetup is the kei help entry for kei setup.
+var usageSetup = []usageEntry{
+	{usage: "kei setup [--config PATH] [--control-plane-url URL] [--runtime-token TOKEN]", summary: "configure the CLI against a runtime"},
+}
+
 func runSetupCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client) int {
 	lc := newCommandFlags("", "setup", "Configure the Kei CLI", stdout, stderr)
 	configPath, err := defaultConfigPath()

@@ -41,6 +41,11 @@ An owner with a linked chat account is not affected by it.`,
 // runBotConnections turns the owner's connections on or off. Turning them on
 // is the owner's own decision: it needs an answer at a terminal and has no
 // --yes, so a script or an agent does not make it by accident.
+// usageBotConnections is the kei help entry for kei bot connections.
+var usageBotConnections = []usageEntry{
+	{usage: "kei bot connections enable|disable [NAME|--installation ID]", summary: "let a cli bot use your own connected accounts; default: the bot on this machine"},
+}
+
 func runBotConnections(args []string, stdout, stderr io.Writer, stdin io.Reader, interactive bool, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := botConnectionsGroup.dispatch(args, stdout, stderr)
 	if handled {

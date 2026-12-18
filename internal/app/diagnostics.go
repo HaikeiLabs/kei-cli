@@ -25,6 +25,14 @@ var diagnosticsGroup = commandGroup{
 	},
 }
 
+// usageDiagnostics holds the kei help entries for the kei diagnostics
+// subcommands in this file.
+var usageDiagnostics = []usageEntry{
+	{usage: "kei diagnostics organization get [--json] | set --mode enabled|opt_in [--json] [--yes]", summary: "view or set the organization's diagnostics mode"},
+	{usage: "kei diagnostics agent --workspace WORKSPACE --agent AGENT_ID --opt-in=true|false [--json] [--yes]", summary: "opt an agent in or out of diagnostics"},
+	{usage: "kei diagnostics installation --installation INSTALLATION_ID --opt-in=true|false [--json] [--yes]", summary: "opt an installation in or out of diagnostics"},
+}
+
 func runDiagnosticsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := diagnosticsGroup.dispatch(args, stdout, stderr)
 	if handled {

@@ -50,6 +50,11 @@ var servicePrincipalsGroup = commandGroup{
 	},
 }
 
+// usageServicePrincipals is the kei help entry for kei service-principals.
+var usageServicePrincipals = []usageEntry{
+	{usage: "kei service-principals list [--json] | get NAME [--json] | create --name NAME [--description TEXT] [--yes] | update NAME [--description TEXT] [--disabled|--enabled] [--yes] | delete NAME --yes | bind NAME --installation ID --agent ID --workspace WORKSPACE [--yes] | unbind [NAME|--binding-id ID] --workspace WORKSPACE [--installation ID --agent ID] [--yes] | bindings list --workspace WORKSPACE [--json]", summary: "manage service principals and their bindings"},
+}
+
 func runServicePrincipalsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := servicePrincipalsGroup.dispatch(args, stdout, stderr)
 	if handled {

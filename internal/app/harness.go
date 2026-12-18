@@ -40,6 +40,11 @@ var harnessGroup = commandGroup{
 	},
 }
 
+// usageHarness is the kei help entry for kei harness.
+var usageHarness = []usageEntry{
+	{usage: "kei harness add|list|remove|sync [--installation ID] [--harness kind] [--dry-run | --check [--json]] [--install-skills]", summary: "connect a coding harness and sync its skills"},
+}
+
 func runHarnessCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := harnessGroup.dispatch(args, stdout, stderr)
 	if handled {

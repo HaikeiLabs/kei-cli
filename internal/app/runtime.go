@@ -22,6 +22,13 @@ var runtimeGroup = commandGroup{
 	},
 }
 
+// usageRuntime holds the kei help entries for the runtime subcommands that
+// live in this file.
+var usageRuntime = []usageEntry{
+	{usage: "kei runtime bootstrap [--config PATH] [--proxy-path PATH]", summary: "bootstrap the local runtime (config and kei-proxy)"},
+	{usage: "kei runtime heartbeat", summary: "send one runtime heartbeat"},
+}
+
 func runRuntimeCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := runtimeGroup.dispatch(args, stdout, stderr)
 	if handled {

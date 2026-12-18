@@ -102,6 +102,11 @@ func readRuntimeUpdateInstructions(ctx context.Context, client *http.Client, con
 	return instructions, nil
 }
 
+// usageRuntimeUpdate is the kei help entry for kei runtime update.
+var usageRuntimeUpdate = []usageEntry{
+	{usage: "kei runtime update [inspect] [--json]", summary: "inspect desired, current and latest proxy versions"},
+}
+
 func runRuntimeUpdateCommand(args []string, stdout, stderr io.Writer, client *http.Client) int {
 	defaultPath, err := defaultConfigPath()
 	if err != nil {

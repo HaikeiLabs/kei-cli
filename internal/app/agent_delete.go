@@ -8,6 +8,11 @@ import (
 	"net/url"
 )
 
+// usageAgentsDelete is the kei help entry for kei agents delete.
+var usageAgentsDelete = []usageEntry{
+	{usage: "kei agents delete AGENT [--workspace WORKSPACE] [--yes] [--json]", summary: "delete an agent"},
+}
+
 func runAgentDelete(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("agents", "delete", "Delete an agent", stdout, stderr).WithArgs("AGENT")
 	workspace := workspaceFlag(lc.fs)
