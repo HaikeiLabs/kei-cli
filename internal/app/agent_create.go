@@ -41,6 +41,10 @@ func agentWorkspaceQuery(command, workspace string, session *apiSession, stderr 
 // runAgentCreate creates a workspace agent. Kei creates the agent's own
 // principal with it (HAI-1277), so `kei groups members add GROUP --agent NAME`
 // can give it agent permissions straight away.
+// usageAgentsListCreate is the kei help entry for kei agents list and
+// kei agents create.
+var usageAgentsListCreate = registerUsage(usageAreaWorkspaces, 70, "kei agents list [--workspace WORKSPACE] [--json] | create --name NAME [--description TEXT] [--workspace WORKSPACE] [--yes] [--json]", "list agents, or create an agent with its own principal")
+
 func runAgentCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("agents", "create", "Create an agent", stdout, stderr)
 	name := lc.fs.String("name", "", "agent name (required)")

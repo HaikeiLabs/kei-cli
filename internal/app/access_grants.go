@@ -119,6 +119,15 @@ var accessGrantGroup = commandGroup{
 	},
 }
 
+// usageAccessGrant holds the kei help entries for the kei access grant
+// subcommands in this file.
+var usageAccessGrant = []usageEntry{
+	registerUsage(usageAreaPolicies, 30, "kei access grant create --principal PRINCIPAL --target TARGET --ttl DURATION [--reason TEXT] [--workspace WORKSPACE] [--json]", "grant a principal time-bound access to a target"),
+	registerUsage(usageAreaPolicies, 40, "kei access grant list [--workspace WORKSPACE] [--json]", "list access grants"),
+	registerUsage(usageAreaPolicies, 50, "kei access grant get GRANT_ID [--workspace WORKSPACE] [--json]", "show one access grant"),
+	registerUsage(usageAreaPolicies, 60, "kei access grant revoke GRANT_ID --workspace WORKSPACE --yes", "revoke an access grant"),
+}
+
 func runAccessGrantCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := accessGrantGroup.dispatch(args, stdout, stderr)
 	if handled {

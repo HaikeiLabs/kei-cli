@@ -13,6 +13,9 @@ import (
 // runBotBindCommand activates an installation after its deployed runtime has
 // reported a heartbeat. Binding is intentionally explicit and authenticated
 // with the operator's Keychain-backed CLI session.
+// usageBotBind is the kei help entry for kei bot bind.
+var usageBotBind = registerUsage(usageAreaRuntimes, 160, "kei bot bind --installation ID", "activate an installation after its runtime reports a heartbeat")
+
 func runBotBindCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "bind", "Bind a runtime installation", stdout, stderr)
 	installationID := lc.fs.String("installation", "", "installation ID")

@@ -53,6 +53,9 @@ func loadAgeIdentity(path string) (age.Identity, string, error) {
 // field with the age identity, and writes the plaintext to a file or stdout.
 // Behavior is specified in ADR-030:
 // https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md
+// usageAuditDecrypt is the kei help entry for kei audit decrypt.
+var usageAuditDecrypt = registerUsage(usageAreaAudit, 60, "kei audit decrypt --record ID --identity PATH (--out FILE | --stdout)", "decrypt an audit record's encrypted arguments")
+
 func runAuditDecryptCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("audit", "decrypt", "Decrypt an audit record", stdout, stderr)
 	recordID := lc.fs.String("record", "", "audit record to decrypt: its span ID, shown in the console record detail")

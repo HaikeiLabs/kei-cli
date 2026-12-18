@@ -47,6 +47,9 @@ type policyBundleHealth struct {
 
 // runBotStatusCommand prints installation state and safe deployment metadata.
 // The runtime credential is never returned by the status endpoint.
+// usageBotStatus is the kei help entry for kei bot status.
+var usageBotStatus = registerUsage(usageAreaRuntimes, 120, "kei bot status [NAME|--installation ID]", "show a runtime installation's status")
+
 func runBotStatusCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "status", "Show bot status: NAME, or the bot this machine is set up with", stdout, stderr).WithArgs("[NAME]")
 	sel, code, ok := parseBotSelector(lc, args)

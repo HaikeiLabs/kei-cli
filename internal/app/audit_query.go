@@ -44,6 +44,9 @@ type auditQueryResponse struct {
 // through the catalog's GET /api/v1/audit:query, as the console's Audit page
 // does. The console's CLI bearer adds the organization from the token; the
 // workspace is always sent, so the query is never scoped by a guess.
+// usageAuditQuery is the kei help entry for kei audit query.
+var usageAuditQuery = registerUsage(usageAreaAudit, 10, "kei audit query [--workspace WORKSPACE] [--decision allow|deny] [--from TIME] [--to TIME] [--resource R] [--user USER] [--group G] [--agent AGENT] [--origin interactive|automation] [--limit N] [--offset N] [--json]", "query audit records")
+
 func runAuditQueryCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("audit", "query", "Search audit records for a workspace", stdout, stderr)
 	workspace := workspaceFlagHelp(lc.fs, "workspace name or ID (default: the current or default workspace)")

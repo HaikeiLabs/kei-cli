@@ -65,6 +65,9 @@ func defaultConnectSteps() connectSteps {
 // paths in order. A re-run resumes at the first incomplete step: when the local
 // runtime configuration already holds a credential, the credential is never
 // re-requested (the server shows it once).
+// usageConnect is the kei help entry for kei connect.
+var usageConnect = registerUsage(usageAreaLogin, 30, "kei connect HARNESS [--workspace NAME] [--yes]", "one-command harness setup")
+
 func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore, steps connectSteps) int {
 	return runConnect(args, stdout, stderr, stdin, isTerminalReader(stdin), client, store, steps)
 }

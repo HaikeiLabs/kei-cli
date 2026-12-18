@@ -27,6 +27,9 @@ var botAgentsGroup = commandGroup{
 	},
 }
 
+// usageBotAgents is the kei help entry for kei bot agents.
+var usageBotAgents = registerUsage(usageAreaRuntimes, 110, "kei bot agents list|add|remove --installation ID [--agent ID] [--default]", "manage the agents attached to an installation")
+
 func runBotAgentsCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := botAgentsGroup.dispatch(args, stdout, stderr)
 	if handled {

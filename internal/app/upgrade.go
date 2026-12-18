@@ -65,6 +65,9 @@ var releaseVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9
 
 // runUpgradeCommand installs the published platform binary directly from S3.
 // The archive checksum is verified before extraction or replacement.
+// usageUpgrade is the kei help entry for kei upgrade.
+var usageUpgrade = registerUsage(usageAreaLogin, 50, "kei upgrade [--version VERSION]", "upgrade the CLI to a newer release")
+
 func runUpgradeCommand(args []string, stdout, stderr io.Writer, client *http.Client, executable func() (string, error), getenv func(string) string) int {
 	return runUpgradeCommandMode(args, stdout, stderr, client, executable, getenv, true)
 }

@@ -130,6 +130,13 @@ var connectorsGroup = commandGroup{
 	aliases: map[string]string{"tools": "manifests"},
 }
 
+// usageConnectors is the kei help entry for kei connectors.
+var usageConnectors = registerUsage(usageAreaConnectors, 10, "kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list|get|connect|reconnect|delete --workspace WORKSPACE | update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "manage workspace connectors")
+
+// usageConnectorsConnect is the kei help entry for the per-user OAuth
+// connector connect flow.
+var usageConnectorsConnect = registerUsage(usageAreaConnectors, 20, "kei connectors connect CONNECTOR_ID --workspace WORKSPACE [--no-browser]", "connect a per-user OAuth connector")
+
 func runConnectorsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := connectorsGroup.dispatch(args, stdout, stderr)
 	if handled {

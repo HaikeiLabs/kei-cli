@@ -254,6 +254,9 @@ func probeRunProxy(path string, env []string, args ...string) ([]byte, error) {
 	return command.Output()
 }
 
+// usageDoctor is the kei help entry for kei doctor.
+var usageDoctor = registerUsage(usageAreaRuntimes, 70, "kei doctor", "checks the runtime service, heartbeat, harness hooks and policy bundle; exit 1 on any FAIL")
+
 func runDoctorCommand(args []string, stdout, stderr io.Writer) int {
 	lc := newCommandFlags("", "doctor", "Diagnose local Kei setup", stdout, stderr)
 	if rc, ok := parseLeaf(lc, args); !ok {

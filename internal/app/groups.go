@@ -53,6 +53,13 @@ var groupsGroup = commandGroup{
 		"groups list.",
 }
 
+// usageGroups is the kei help entry for the kei groups subcommands in this
+// file.
+var usageGroups = registerUsage(usageAreaWorkspaces, 100, "kei groups list --workspace WORKSPACE [--json] | create --name NAME --workspace WORKSPACE [--description TEXT] [--json] [--yes] | delete GROUP --workspace WORKSPACE [--yes] [--force]", "list, create or delete groups")
+
+// usageGroupsMembers is the kei help entry for kei groups members.
+var usageGroupsMembers = registerUsage(usageAreaWorkspaces, 130, "kei groups members list GROUP [--workspace WORKSPACE] [--service-principals] [--json] | add GROUP USER [--workspace WORKSPACE] [--yes] | remove GROUP USER [--workspace WORKSPACE] [--yes] | add|remove GROUP --agent NAME [--workspace WORKSPACE] [--yes] | add|remove GROUP --service-principal NAME --workspace WORKSPACE [--yes]", "manage group members")
+
 func runGroupsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := groupsGroup.dispatch(args, stdout, stderr)
 	if handled {

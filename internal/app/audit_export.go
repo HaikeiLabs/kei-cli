@@ -47,6 +47,9 @@ type auditExportRequest struct {
 // (POST .../workspaces/{ws}/audit-records:export, an AIP-151 operation). With
 // --wait it polls GET .../operations/{id} until the operation is done, and
 // with --out it then downloads the file from the presigned URL.
+// usageAuditExport is the kei help entry for kei audit export.
+var usageAuditExport = registerUsage(usageAreaAudit, 20, "kei audit export --workspace WORKSPACE [--format json|csv] [--from TIME] [--to TIME] [--wait [--out FILE]] [--json]", "export audit records as JSON or CSV")
+
 func runAuditExportCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("audit", "export", "Export a workspace's audit records", stdout, stderr)
 	workspace := workspaceFlag(lc.fs)

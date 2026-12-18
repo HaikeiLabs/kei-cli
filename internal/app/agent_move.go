@@ -35,6 +35,9 @@ var agentsGroup = commandGroup{
 	},
 }
 
+// usageAgentsMove is the kei help entry for kei agents move.
+var usageAgentsMove = registerUsage(usageAreaWorkspaces, 80, "kei agents move AGENT --to-workspace WORKSPACE [--group NAME=move|copy|leave]... [--installation ID=move_all|detach]... [--dry-run] [--yes] [--json]", "move an agent to another workspace")
+
 func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := agentsGroup.dispatch(args, stdout, stderr)
 	if handled {
