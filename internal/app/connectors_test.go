@@ -183,7 +183,7 @@ func createdResponse(w http.ResponseWriter, r consoleRequest) {
 }
 
 func TestConnectorsOfferedProvidersMatchTicketAndHaveSetupSchemas(t *testing.T) {
-	want := []string{"github", "gmail", "google_drive", "http_api", "linear", "skills_repo", "tito"}
+	want := []string{"github", "gmail", "google_drive", "http_api", "linear", "notion", "skills_repo", "tito"}
 	var got []string
 	for _, provider := range offeredConnectorProviders {
 		got = append(got, string(provider))
@@ -193,7 +193,7 @@ func TestConnectorsOfferedProvidersMatchTicketAndHaveSetupSchemas(t *testing.T) 
 	}
 	sort.Strings(got)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("offered providers = %v, want %v (no s3 or notion)", got, want)
+		t.Fatalf("offered providers = %v, want %v (no s3)", got, want)
 	}
 }
 
