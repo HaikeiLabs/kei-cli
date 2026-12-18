@@ -50,9 +50,7 @@ type feedbackSubmissionResponse struct {
 }
 
 // usageFeedback is the kei help entry for kei feedback.
-var usageFeedback = []usageEntry{
-	{usage: "kei feedback --description TEXT [--file PATH] [--screenshot PATH] [--session PATH] [--export claude|claude-desktop|codex|opencode] [--yes]", summary: "send product feedback (transcripts are redacted before upload; --session: repeatable file paths, or one session ID with --export; --export claude-desktop takes --file ZIP_OR_CONVERSATIONS_JSON and --session UUID_OR_NAME)"},
-}
+var usageFeedback = registerUsage(usageAreaOther, 130, "kei feedback --description TEXT [--file PATH] [--screenshot PATH] [--session PATH] [--export claude|claude-desktop|codex|opencode] [--yes]", "send product feedback (--session: repeatable file paths, or one session ID with --export; --export claude-desktop takes --file ZIP_OR_CONVERSATIONS_JSON and --session UUID_OR_NAME; transcripts are redacted before upload)")
 
 func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore, version string) int {
 	lc := newCommandFlags("", "feedback", "Submit a bug report with evidence", stdout, stderr)

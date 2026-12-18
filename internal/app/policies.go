@@ -289,14 +289,10 @@ var policyGroup = commandGroup{
 }
 
 // usagePolicy is the kei help entry for kei policy.
-var usagePolicy = []usageEntry{
-	{usage: "kei policy list|get|create|update|delete|test|explain|file|migration-report --workspace WORKSPACE", summary: "manage policies (get/update/delete accept ID or name; create: --group GROUP --allow|--deny TARGET; update POLICY [--allow|--deny TARGET] [--enabled true|false] [--json]; test|explain: --as WHO TARGET; file [--out FILE]; migration-report: read-only dry run)"},
-}
+var usagePolicy = registerUsage(usageAreaPolicies, 10, "kei policy list|get|create|update|delete|test|explain|file|migration-report --workspace WORKSPACE", "manage policies (get/update/delete accept ID or name; create: --group GROUP --allow|--deny TARGET; update POLICY [--allow|--deny TARGET] [--enabled true|false] [--json]; test|explain: --as WHO TARGET; file [--out FILE]; migration-report: read-only dry run)")
 
 // usagePolicies is the kei help entry for the deprecated kei policies alias.
-var usagePolicies = []usageEntry{
-	{usage: "kei policies list|get|create|update|delete|import --workspace WORKSPACE", summary: "deprecated alias: use kei policy"},
-}
+var usagePolicies = registerUsage(usageAreaPolicies, 20, "kei policies list|get|create|update|delete|import --workspace WORKSPACE", "deprecated alias: use kei policy")
 
 func runPolicyCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := policyGroup.dispatch(args, stdout, stderr)

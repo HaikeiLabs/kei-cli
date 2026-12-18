@@ -29,9 +29,7 @@ type connectorCapabilitiesResult struct {
 }
 
 // usageConnectorsUpdate is the kei help entry for kei connectors update.
-var usageConnectorsUpdate = []usageEntry{
-	{usage: "kei connectors update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", summary: "change declared operations, not policy grants"},
-}
+var usageConnectorsUpdate = registerUsage(usageAreaConnectors, 30, "kei connectors update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "change declared operations, not policy grants")
 
 func runConnectorsUpdate(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("connectors", "update", "Update declared connector capabilities", stdout, stderr).WithArgs("CONNECTOR_ID")

@@ -87,9 +87,7 @@ var credentialStoreGroup = commandGroup{
 }
 
 // usageCredentialStore is the kei help entry for kei credential-store.
-var usageCredentialStore = []usageEntry{
-	{usage: "kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json]", summary: "manage stored model credentials and their status"},
-}
+var usageCredentialStore = registerUsage(usageAreaOther, 90, "kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json]", "manage stored model credentials and their status")
 
 func runCredentialStoreCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := credentialStoreGroup.dispatch(args, stdout, stderr)

@@ -15,9 +15,7 @@ import (
 )
 
 // usageBotUpdate is the kei help entry for kei bot update.
-var usageBotUpdate = []usageEntry{
-	{usage: "kei bot update --installation ID --name NAME", summary: "rename a runtime installation"},
-}
+var usageBotUpdate = registerUsage(usageAreaRuntimes, 140, "kei bot update --installation ID --name NAME", "rename a runtime installation")
 
 func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	flags := flag.NewFlagSet("bot update", flag.ContinueOnError)

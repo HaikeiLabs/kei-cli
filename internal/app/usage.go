@@ -3,12 +3,16 @@ package app
 import (
 	"fmt"
 	"io"
+	"sort"
 )
 
 // usageEntry is one kei help line: a command's usage and a one-line
-// description. Entries are defined next to their command's code; this file
-// only fixes the area grouping and the order entries print in.
+// description. Command files register their entries next to the command's
+// code with registerUsage; this file only groups and orders what was
+// registered, so adding a command never edits a shared line.
 type usageEntry struct {
+	area    string // which kei help area the entry prints under
+	order   int    // position within the area; ties break on usage text
 	usage   string // full usage, starting with "kei <command>"
 	summary string // one-line description
 }
@@ -22,39 +26,86 @@ type usageArea struct {
 	note string
 }
 
-// concatUsage concatenates per-file help entries into one area's list.
-func concatUsage(lists ...[]usageEntry) []usageEntry {
-	var all []usageEntry
-	for _, list := range lists {
-		all = append(all, list...)
+// The kei help areas and their print order. A new command slots into an
+// existing area; adding an area is a deliberate change to this list.
+const (
+	usageAreaLogin      = "Login and setup"
+	usageAreaRuntimes   = "Runtimes"
+	usageAreaWorkspaces = "Workspaces and groups"
+	usageAreaPolicies   = "Policies"
+	usageAreaConnectors = "Connectors"
+	usageAreaAudit      = "Audit"
+	usageAreaOther      = "Other"
+)
+
+// usageAreaTitles is the area print order.
+var usageAreaTitles = []string{
+	usageAreaLogin,
+	usageAreaRuntimes,
+	usageAreaWorkspaces,
+	usageAreaPolicies,
+	usageAreaConnectors,
+	usageAreaAudit,
+	usageAreaOther,
+}
+
+// usageAreaNotes prints an optional note under an area's entries.
+var usageAreaNotes = map[string]string{
+	usageAreaAudit: "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md",
+}
+
+// usageRegistry holds every registered entry. registerUsage appends during
+// package initialization; usageAreas sorts and groups the registry for
+// printing.
+var usageRegistry []usageEntry
+
+// registerUsage registers one kei help entry for the command's file and
+// returns it, so a command file can write
+//
+//	var usageConnectors = registerUsage(usageAreaConnectors, 10, "kei connectors ...", "manage connectors")
+//
+// or collect several entries in a []usageEntry of registerUsage calls.
+// Entries print sorted by area, then order, then usage text, so two files
+// can register entries in any initialization order and the output stays
+// deterministic.
+func registerUsage(area string, order int, usage, summary string) usageEntry {
+	usageRegistry = append(usageRegistry, usageEntry{area: area, order: order, usage: usage, summary: summary})
+	return usageEntry{usage: usage, summary: summary}
+}
+
+// usageHelp is the kei help entry for kei help itself, registered from its
+// own file like every other entry.
+var usageHelp = registerUsage(usageAreaOther, 170, "kei help", "print this help")
+
+// usageAreas groups the registered entries by area, in area print order,
+// then entry order, then usage text.
+func usageAreas() []usageArea {
+	byArea := make(map[string][]usageEntry, len(usageAreaTitles))
+	for _, e := range usageRegistry {
+		byArea[e.area] = append(byArea[e.area], e)
 	}
-	return all
-}
-
-// usageAreas is the whole kei help content. Each command file defines its
-// own entries (usage<Command> vars next to the command's code); this list
-// only references them, so a new command in an existing file never edits a
-// shared usage string again.
-var usageAreas = []usageArea{
-	{title: "Login and setup", entries: concatUsage(usageLogin, usageSetup, usageConnect, usageLogout, usageUpgrade, usageHarness, usageHarnessOpenWebUI, usageSkills)},
-	{title: "Runtimes", entries: concatUsage(usageRuntime, usageRuntimeUpdate, usageRuntimeService, usageDoctor, usageBotList, usageBotInit, usageBotCredential, usageBotAgents, usageBotStatus, usageBotConnections, usageBotUpdate, usageBotDelete, usageBotBind, usageBotRevoke)},
-	{title: "Workspaces and groups", entries: concatUsage(usageWorkspaces, usageOverview, usageUsers, usageServicePrincipals, usageAgentsListCreate, usageAgentsMove, usageAgentsDelete, usageGroups, usageGroupsUpdate, usageGroupsChildren, usageGroupsMembers, usageDirectorySync)},
-	{title: "Policies", entries: concatUsage(usagePolicy, usagePolicies, usageAccessGrant)},
-	{title: "Connectors", entries: concatUsage(usageConnectors, usageConnectorsConnect, usageConnectorsUpdate, usageConnectorsTemplates, usageConnectorsManifests, usageConnectorBindings)},
-	{title: "Audit", entries: concatUsage(usageAuditQuery, usageAuditExport, usageAuditKeys, usageAuditDecrypt), note: "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md"},
-	{title: "Other", entries: concatUsage(usageModelProfiles, usageCredentialStore, usageDiagnostics, usageFeedback, usageDocs, usageVersion, usageHelp)},
-}
-
-// usageHelp is the kei help entry for kei help itself.
-var usageHelp = []usageEntry{
-	{usage: "kei help", summary: "print this help"},
+	areas := make([]usageArea, 0, len(usageAreaTitles))
+	for _, title := range usageAreaTitles {
+		entries := byArea[title]
+		if len(entries) == 0 {
+			continue
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].order != entries[j].order {
+				return entries[i].order < entries[j].order
+			}
+			return entries[i].usage < entries[j].usage
+		})
+		areas = append(areas, usageArea{title: title, entries: entries, note: usageAreaNotes[title]})
+	}
+	return areas
 }
 
 // PrintUsage writes kei help, grouped by area, to w.
 func PrintUsage(w io.Writer) {
 	fmt.Fprintln(w, "Kei CLI")
 	fmt.Fprintln(w, "\nUsage: kei <command> [flags]")
-	for _, area := range usageAreas {
+	for _, area := range usageAreas() {
 		fmt.Fprintf(w, "\n%s:\n", area.title)
 		for _, entry := range area.entries {
 			if entry.summary != "" {

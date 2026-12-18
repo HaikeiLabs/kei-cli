@@ -2,9 +2,12 @@ package app
 
 import (
 	"bytes"
+	"flag"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -173,4 +176,164 @@ func TestHelpGroupsEntriesByArea(t *testing.T) {
 		}
 		last = idx
 	}
+}
+
+// updateHelpGolden rewrites the kei help golden under internal/app/testdata.
+var updateHelpGolden = flag.Bool("update-help-golden", false, "rewrite the kei help golden under testdata")
+
+// TestHelpGolden pins the whole kei help output byte for byte: which entries
+// sit under which area, in which order, with which wording. Regenerate with
+// go test ./internal/app -run TestHelpGolden -update after a deliberate help
+// change.
+func TestHelpGolden(t *testing.T) {
+	var buf bytes.Buffer
+	PrintUsage(&buf)
+	assertHelpGolden(t, filepath.Join("testdata", "help.golden.txt"), buf.Bytes())
+}
+
+// assertHelpGolden compares got against the golden file, rewriting it first
+// when -update-help-golden is set.
+func assertHelpGolden(t *testing.T, path string, got []byte) {
+	t.Helper()
+	if *updateHelpGolden {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("%s mismatch\ngot:\n%s\nwant:\n%s", path, got, want)
+	}
+}
+
+// TestNoUnregisteredUsageEntries fails when a command file defines a help
+// entry that never reaches the registry: an unregistered var compiles, is
+// invisible in kei help and would pass every other test (a var of an existing
+// command's token even passes the dispatch checks). Every package-level var
+// of type usageEntry or []usageEntry, explicit or inferred from a composite
+// literal, must be built from registerUsage calls, so the entry is both
+// defined and printed.
+func TestNoUnregisteredUsageEntries(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, fileName := range files {
+		if strings.HasSuffix(fileName, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, fileName, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", fileName, err)
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Values) == 0 {
+					continue
+				}
+				typed := isUsageEntryType(vs.Type)
+				for _, value := range vs.Values {
+					if !typed && !holdsUsageEntryLiteral(value) {
+						continue
+					}
+					if valueHasUnregisteredEntry(value, fset) {
+						t.Errorf("%s: var %s holds kei help entries but is not built from registerUsage calls; it would never print in kei help", fileName, vs.Names[0].Name)
+					}
+				}
+			}
+		}
+	}
+}
+
+// isUsageEntryType reports whether t is usageEntry or []usageEntry.
+func isUsageEntryType(t ast.Expr) bool {
+	switch typ := t.(type) {
+	case *ast.Ident:
+		return typ.Name == "usageEntry"
+	case *ast.ArrayType:
+		id, ok := typ.Elt.(*ast.Ident)
+		return ok && id.Name == "usageEntry"
+	}
+	return false
+}
+
+// holdsUsageEntryLiteral reports whether v contains a usageEntry-typed
+// composite literal, which gives a var an inferred usage-entry type.
+func holdsUsageEntryLiteral(v ast.Expr) bool {
+	found := false
+	ast.Inspect(v, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok && isUsageEntryType(lit.Type) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// valueHasUnregisteredEntry reports whether v builds usage entries without
+// registerUsage. A []usageEntry literal is registered when every element is
+// a registerUsage call; any other value must not contain a usageEntry
+// composite literal outside registerUsage calls. Positions decide
+// containment, so literals nested inside a registerUsage call are registered
+// by construction.
+func valueHasUnregisteredEntry(v ast.Expr, fset *token.FileSet) bool {
+	if lit, ok := v.(*ast.CompositeLit); ok {
+		if arr, ok := lit.Type.(*ast.ArrayType); ok && isUsageEntryIdent(arr.Elt) {
+			if len(lit.Elts) == 0 {
+				return true
+			}
+			for _, elt := range lit.Elts {
+				call, ok := elt.(*ast.CallExpr)
+				if !ok || !isRegisterUsageCall(call) {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	var guarded []*ast.CallExpr
+	ast.Inspect(v, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok && isRegisterUsageCall(call) {
+			guarded = append(guarded, call)
+		}
+		return true
+	})
+	guardedAt := func(pos token.Pos) bool {
+		for _, call := range guarded {
+			if call.Pos() <= pos && pos < call.End() {
+				return true
+			}
+		}
+		return false
+	}
+	found := false
+	ast.Inspect(v, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.CompositeLit); ok && isUsageEntryIdent(lit.Type) && !guardedAt(lit.Pos()) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+// isUsageEntryIdent reports whether t is the usageEntry type itself.
+func isUsageEntryIdent(t ast.Expr) bool {
+	id, ok := t.(*ast.Ident)
+	return ok && id.Name == "usageEntry"
+}
+
+func isRegisterUsageCall(call *ast.CallExpr) bool {
+	id, ok := call.Fun.(*ast.Ident)
+	return ok && id.Name == "registerUsage"
 }

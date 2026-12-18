@@ -53,9 +53,7 @@ var connectorsManifestsGroup = commandGroup{
 // list and show a connector's tool manifests, and approve one.
 // usageConnectorsManifests is the kei help entry for kei connectors
 // manifests.
-var usageConnectorsManifests = []usageEntry{
-	{usage: "kei connectors manifests list|show CONNECTOR_ID [MANIFEST_ID] --workspace WORKSPACE [--json] | approve CONNECTOR_ID MANIFEST_ID --workspace WORKSPACE [--yes]", summary: "review and approve connector tool manifests (alias: tools)"},
-}
+var usageConnectorsManifests = registerUsage(usageAreaConnectors, 50, "kei connectors manifests list|show CONNECTOR_ID [MANIFEST_ID] --workspace WORKSPACE [--json] | approve CONNECTOR_ID MANIFEST_ID --workspace WORKSPACE [--yes]", "review and approve connector tool manifests (alias: tools)")
 
 func runConnectorsManifests(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := connectorsManifestsGroup.dispatch(args, stdout, stderr)

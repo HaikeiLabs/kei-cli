@@ -32,9 +32,7 @@ var workspaceGroup = commandGroup{
 }
 
 // usageWorkspaces is the kei help entry for kei workspaces.
-var usageWorkspaces = []usageEntry{
-	{usage: "kei workspaces list [--json] | create --name NAME [--json] [--yes]", summary: "list or create workspaces"},
-}
+var usageWorkspaces = registerUsage(usageAreaWorkspaces, 10, "kei workspaces list [--json] | create --name NAME [--json] [--yes]", "list or create workspaces")
 
 func runWorkspaceCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := workspaceGroup.dispatch(args, stdout, stderr)

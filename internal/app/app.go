@@ -228,18 +228,14 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 }
 
 // usageVersion is the kei help entry for kei --version.
-var usageVersion = []usageEntry{
-	{usage: "kei --version", summary: "print the version"},
-}
+var usageVersion = registerUsage(usageAreaOther, 160, "kei --version", "print the version")
 
 func printVersion(w io.Writer, version string) {
 	fmt.Fprintf(w, "kei %s\n", version)
 }
 
 // usageLogin is the kei help entry for kei login.
-var usageLogin = []usageEntry{
-	{usage: "kei login [--no-browser] [--install-skills]", summary: "log in to Kei with a browser approval"},
-}
+var usageLogin = registerUsage(usageAreaLogin, 10, "kei login [--no-browser] [--install-skills]", "log in to Kei with a browser approval")
 
 func runLoginCommand(version string, args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
@@ -336,9 +332,7 @@ func runAccessCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 }
 
 // usageBotCredential is the kei help entry for kei bot credential.
-var usageBotCredential = []usageEntry{
-	{usage: "kei bot credential --installation ID --workspace WORKSPACE [--rotate]", summary: "print the runtime credential for a secret manager"},
-}
+var usageBotCredential = registerUsage(usageAreaRuntimes, 100, "kei bot credential --installation ID --workspace WORKSPACE [--rotate]", "print the runtime credential for a secret manager")
 
 func runBotCredentialCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "credential", "Manage bot credentials", stdout, stderr)
@@ -415,9 +409,7 @@ func writerIsTerminal(w io.Writer) bool {
 }
 
 // usageBotInit is the kei help entry for kei bot init.
-var usageBotInit = []usageEntry{
-	{usage: "kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE]", summary: "create a new runtime installation"},
-}
+var usageBotInit = registerUsage(usageAreaRuntimes, 90, "kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE]", "create a new runtime installation")
 
 func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "init", "Initialize a new bot", stdout, stderr)

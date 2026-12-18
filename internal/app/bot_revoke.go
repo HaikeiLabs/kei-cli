@@ -13,9 +13,7 @@ import (
 )
 
 // usageBotRevoke is the kei help entry for kei bot revoke|disable.
-var usageBotRevoke = []usageEntry{
-	{usage: "kei bot revoke|disable INSTALLATION [--workspace WORKSPACE] [--json] [--yes]", summary: "revoke or disable a runtime installation"},
-}
+var usageBotRevoke = registerUsage(usageAreaRuntimes, 170, "kei bot revoke|disable INSTALLATION [--workspace WORKSPACE] [--json] [--yes]", "revoke or disable a runtime installation")
 
 func runBotLifecycleCommand(action string, args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", action, strings.Title(action)+" a runtime installation", stdout, stderr).WithArgs("[INSTALLATION]")

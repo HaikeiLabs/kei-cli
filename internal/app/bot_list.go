@@ -33,9 +33,7 @@ type botInstallationPage struct {
 }
 
 // usageBotList is the kei help entry for kei bot list.
-var usageBotList = []usageEntry{
-	{usage: "kei bot list [--json] [--all]", summary: "list runtime installations"},
-}
+var usageBotList = registerUsage(usageAreaRuntimes, 80, "kei bot list [--json] [--all]", "list runtime installations")
 
 func runBotListCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "list", "List runtime installations", stdout, stderr)

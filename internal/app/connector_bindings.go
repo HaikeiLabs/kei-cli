@@ -40,9 +40,7 @@ type connectorBindingsPage struct {
 }
 
 // usageConnectorBindings is the kei help entry for kei connector-bindings.
-var usageConnectorBindings = []usageEntry{
-	{usage: "kei connector-bindings list [--workspace WORKSPACE] [--agent AGENT_ID] [--page-size N] [--page-token TOKEN] [--json] | get BINDING_ID [--workspace WORKSPACE] [--json] | create --agent AGENT_ID --connector CONNECTOR_ID [--capabilities A,B] --workspace WORKSPACE [--json] | delete BINDING_ID --workspace WORKSPACE --yes", summary: "bindings are wiring only, never a permission gate"},
-}
+var usageConnectorBindings = registerUsage(usageAreaConnectors, 60, "kei connector-bindings list [--workspace WORKSPACE] [--agent AGENT_ID] [--page-size N] [--page-token TOKEN] [--json] | get BINDING_ID [--workspace WORKSPACE] [--json] | create --agent AGENT_ID --connector CONNECTOR_ID [--capabilities A,B] --workspace WORKSPACE [--json] | delete BINDING_ID --workspace WORKSPACE --yes", "bindings are wiring only, never a permission gate")
 
 func runConnectorBindingsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	group := commandGroup{

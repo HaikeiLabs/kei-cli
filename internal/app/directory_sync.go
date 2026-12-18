@@ -86,9 +86,7 @@ var directorySyncGroup = commandGroup{
 }
 
 // usageDirectorySync is the kei help entry for kei directory-sync.
-var usageDirectorySync = []usageEntry{
-	{usage: "kei directory-sync get [--json] | set [--tenant-id G] [--client-id G] [--app-id G|--group-id G] [--dry-run=true|false] [--create-users=true|false] [--revoke=true|false] [--yes] | enable|disable [--yes] | report [--limit N] [--json]", summary: "sync Entra (Azure AD) groups and users into the organization"},
-}
+var usageDirectorySync = registerUsage(usageAreaWorkspaces, 140, "kei directory-sync get [--json] | set [--tenant-id G] [--client-id G] [--app-id G|--group-id G] [--dry-run=true|false] [--create-users=true|false] [--revoke=true|false] [--yes] | enable|disable [--yes] | report [--limit N] [--json]", "sync Entra (Azure AD) groups and users into the organization")
 
 func runDirectorySyncCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := directorySyncGroup.dispatch(args, stdout, stderr)

@@ -11,9 +11,7 @@ import (
 
 // usageHarnessOpenWebUI is the kei help entry for kei harness sync against
 // Open WebUI.
-var usageHarnessOpenWebUI = []usageEntry{
-	{usage: "kei harness sync --harness openwebui --url BASE_URL", summary: "read-only; admin token from OPENWEBUI_ADMIN_TOKEN; exit 1 on drift"},
-}
+var usageHarnessOpenWebUI = registerUsage(usageAreaLogin, 70, "kei harness sync --harness openwebui --url BASE_URL", "read-only; admin token from OPENWEBUI_ADMIN_TOKEN; exit 1 on drift")
 
 // controlPlaneInstallations adapts the existing runtime-installations list
 // and get calls to harness.InstallationSource.

@@ -85,9 +85,9 @@ var usersGroup = commandGroup{
 // usageUsers holds the kei help entries for the kei users subcommands in
 // this file.
 var usageUsers = []usageEntry{
-	{usage: "kei users list [--json] | get USER [--json] | create --email EMAIL [--name NAME] [--yes] | update USER [--email EMAIL] [--name NAME] [--yes] | resolve --email EMAIL [--json]", summary: "list, get, create, update or resolve users"},
-	{usage: "kei users identities list USER [--json]", summary: "list a user's identities"},
-	{usage: "kei users remote-identities list USER [--json]", summary: "list a user's remote identities"},
+	registerUsage(usageAreaWorkspaces, 30, "kei users list [--json] | get USER [--json] | create --email EMAIL [--name NAME] [--yes] | update USER [--email EMAIL] [--name NAME] [--yes] | resolve --email EMAIL [--json]", "list, get, create, update or resolve users"),
+	registerUsage(usageAreaWorkspaces, 40, "kei users identities list USER [--json]", "list a user's identities"),
+	registerUsage(usageAreaWorkspaces, 50, "kei users remote-identities list USER [--json]", "list a user's remote identities"),
 }
 
 func runUsersCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {

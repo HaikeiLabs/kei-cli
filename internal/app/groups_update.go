@@ -11,14 +11,10 @@ import (
 )
 
 // usageGroupsUpdate is the kei help entry for kei groups update.
-var usageGroupsUpdate = []usageEntry{
-	{usage: "kei groups update GROUP [--name NAME] [--description TEXT] --workspace WORKSPACE [--json]", summary: "update a group's name or description"},
-}
+var usageGroupsUpdate = registerUsage(usageAreaWorkspaces, 110, "kei groups update GROUP [--name NAME] [--description TEXT] --workspace WORKSPACE [--json]", "update a group's name or description")
 
 // usageGroupsChildren is the kei help entry for kei groups children.
-var usageGroupsChildren = []usageEntry{
-	{usage: "kei groups children list|add|remove PARENT [CHILD] --workspace WORKSPACE [--json] [--yes]", summary: "manage nested groups"},
-}
+var usageGroupsChildren = registerUsage(usageAreaWorkspaces, 120, "kei groups children list|add|remove PARENT [CHILD] --workspace WORKSPACE [--json] [--yes]", "manage nested groups")
 
 func runGroupsUpdate(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("groups", "update", "Update a group", stdout, stderr).WithArgs("GROUP")

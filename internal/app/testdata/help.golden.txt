@@ -1,0 +1,97 @@
+Kei CLI
+
+Usage: kei <command> [flags]
+
+Login and setup:
+  kei login [--no-browser] [--install-skills] — log in to Kei with a browser approval
+  kei setup [--config PATH] [--control-plane-url URL] [--runtime-token TOKEN] — configure the CLI against a runtime
+  kei connect HARNESS [--workspace NAME] [--yes] — one-command harness setup
+  kei logout — log out and remove the stored CLI token
+  kei upgrade [--version VERSION] — upgrade the CLI to a newer release
+  kei harness add|list|remove|sync [--installation ID] [--harness kind] [--dry-run | --check [--json]] [--install-skills] — connect a coding harness and sync its skills
+  kei harness sync --harness openwebui --url BASE_URL — read-only; admin token from OPENWEBUI_ADMIN_TOKEN; exit 1 on drift
+  kei skills status — compares installed Haikei skills with the folders in HaikeiLabs/skills
+  kei skills update — updates the stale Haikei skills with npx skills update -g
+  kei skills add — installs the Haikei skills for the detected agents with npx skills add HaikeiLabs/skills -g
+  kei skills install [--harness KIND] [--dry-run] — installs the org skills the policy bundle permits, read through kei-proxy; also run by kei harness sync
+
+Runtimes:
+  kei runtime bootstrap [--config PATH] [--proxy-path PATH] — bootstrap the local runtime (config and kei-proxy)
+  kei runtime heartbeat — send one runtime heartbeat
+  kei runtime update [inspect] [--json] — inspect desired, current and latest proxy versions
+  kei runtime service install [--config PATH] — install the runtime service (launchd or systemd)
+  kei runtime service uninstall — uninstall the runtime service
+  kei runtime service status — show the runtime service status
+  kei doctor — checks the runtime service, heartbeat, harness hooks and policy bundle; exit 1 on any FAIL
+  kei bot list [--json] [--all] — list runtime installations
+  kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE] — create a new runtime installation
+  kei bot credential --installation ID --workspace WORKSPACE [--rotate] — print the runtime credential for a secret manager
+  kei bot agents list|add|remove --installation ID [--agent ID] [--default] — manage the agents attached to an installation
+  kei bot status [NAME|--installation ID] — show a runtime installation's status
+  kei bot connections enable|disable [NAME|--installation ID] — let a cli bot use your own connected accounts; default: the bot on this machine
+  kei bot update --installation ID --name NAME — rename a runtime installation
+  kei bot delete INSTALLATION --yes — delete a runtime installation
+  kei bot bind --installation ID — activate an installation after its runtime reports a heartbeat
+  kei bot revoke|disable INSTALLATION [--workspace WORKSPACE] [--json] [--yes] — revoke or disable a runtime installation
+
+Workspaces and groups:
+  kei workspaces list [--json] | create --name NAME [--json] [--yes] — list or create workspaces
+  kei overview [--workspace NAME|ID] [--json] — workspace dashboard: runtimes, agents running now, trusted agents, gaps
+  kei users list [--json] | get USER [--json] | create --email EMAIL [--name NAME] [--yes] | update USER [--email EMAIL] [--name NAME] [--yes] | resolve --email EMAIL [--json] — list, get, create, update or resolve users
+  kei users identities list USER [--json] — list a user's identities
+  kei users remote-identities list USER [--json] — list a user's remote identities
+  kei service-principals list [--json] | get NAME [--json] | create --name NAME [--description TEXT] [--yes] | update NAME [--description TEXT] [--disabled|--enabled] [--yes] | delete NAME --yes | bind NAME --installation ID --agent ID --workspace WORKSPACE [--yes] | unbind [NAME|--binding-id ID] --workspace WORKSPACE [--installation ID --agent ID] [--yes] | bindings list --workspace WORKSPACE [--json] — manage service principals and their bindings
+  kei agents list [--workspace WORKSPACE] [--json] | create --name NAME [--description TEXT] [--workspace WORKSPACE] [--yes] [--json] — list agents, or create an agent with its own principal
+  kei agents move AGENT --to-workspace WORKSPACE [--group NAME=move|copy|leave]... [--installation ID=move_all|detach]... [--dry-run] [--yes] [--json] — move an agent to another workspace
+  kei agents delete AGENT [--workspace WORKSPACE] [--yes] [--json] — delete an agent
+  kei groups list --workspace WORKSPACE [--json] | create --name NAME --workspace WORKSPACE [--description TEXT] [--json] [--yes] | delete GROUP --workspace WORKSPACE [--yes] [--force] — list, create or delete groups
+  kei groups update GROUP [--name NAME] [--description TEXT] --workspace WORKSPACE [--json] — update a group's name or description
+  kei groups children list|add|remove PARENT [CHILD] --workspace WORKSPACE [--json] [--yes] — manage nested groups
+  kei groups members list GROUP [--workspace WORKSPACE] [--service-principals] [--json] | add GROUP USER [--workspace WORKSPACE] [--yes] | remove GROUP USER [--workspace WORKSPACE] [--yes] | add|remove GROUP --agent NAME [--workspace WORKSPACE] [--yes] | add|remove GROUP --service-principal NAME --workspace WORKSPACE [--yes] — manage group members
+  kei directory-sync get [--json] | set [--tenant-id G] [--client-id G] [--app-id G|--group-id G] [--dry-run=true|false] [--create-users=true|false] [--revoke=true|false] [--yes] | enable|disable [--yes] | report [--limit N] [--json] — sync Entra (Azure AD) groups and users into the organization
+
+Policies:
+  kei policy list|get|create|update|delete|test|explain|file|migration-report --workspace WORKSPACE — manage policies (get/update/delete accept ID or name; create: --group GROUP --allow|--deny TARGET; update POLICY [--allow|--deny TARGET] [--enabled true|false] [--json]; test|explain: --as WHO TARGET; file [--out FILE]; migration-report: read-only dry run)
+  kei policies list|get|create|update|delete|import --workspace WORKSPACE — deprecated alias: use kei policy
+  kei access grant create --principal PRINCIPAL --target TARGET --ttl DURATION [--reason TEXT] [--workspace WORKSPACE] [--json] — grant a principal time-bound access to a target
+  kei access grant list [--workspace WORKSPACE] [--json] — list access grants
+  kei access grant get GRANT_ID [--workspace WORKSPACE] [--json] — show one access grant
+  kei access grant revoke GRANT_ID --workspace WORKSPACE --yes — revoke an access grant
+
+Connectors:
+  kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list|get|connect|reconnect|delete --workspace WORKSPACE | update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes — manage workspace connectors
+  kei connectors connect CONNECTOR_ID --workspace WORKSPACE [--no-browser] — connect a per-user OAuth connector
+  kei connectors update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes — change declared operations, not policy grants
+  kei connectors templates [--json] — list connector template IDs, kinds and labels
+  kei connectors manifests list|show CONNECTOR_ID [MANIFEST_ID] --workspace WORKSPACE [--json] | approve CONNECTOR_ID MANIFEST_ID --workspace WORKSPACE [--yes] — review and approve connector tool manifests (alias: tools)
+  kei connector-bindings list [--workspace WORKSPACE] [--agent AGENT_ID] [--page-size N] [--page-token TOKEN] [--json] | get BINDING_ID [--workspace WORKSPACE] [--json] | create --agent AGENT_ID --connector CONNECTOR_ID [--capabilities A,B] --workspace WORKSPACE [--json] | delete BINDING_ID --workspace WORKSPACE --yes — bindings are wiring only, never a permission gate
+
+Audit:
+  kei audit query [--workspace WORKSPACE] [--decision allow|deny] [--from TIME] [--to TIME] [--resource R] [--user USER] [--group G] [--agent AGENT] [--origin interactive|automation] [--limit N] [--offset N] [--json] — query audit records
+  kei audit export --workspace WORKSPACE [--format json|csv] [--from TIME] [--to TIME] [--wait [--out FILE]] [--json] — export audit records as JSON or CSV
+  kei audit keys create [--identity-out PATH] [--name NAME] [--force] — create an audit-args encryption identity
+  kei audit keys list — list audit-args encryption keys
+  kei audit keys disable KEY — disable an audit-args encryption key
+  kei audit decrypt --record ID --identity PATH (--out FILE | --stdout) — decrypt an audit record's encrypted arguments
+  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md
+
+Other:
+  kei model-profiles list [--workspace WORKSPACE] [--json] — list model profiles
+  kei model-profiles get|create|update|delete|set-default [--workspace WORKSPACE] — manage model profiles (PROFILE is an ID or name; API keys are read from stdin)
+  kei model-profiles assign PROFILE --workspace WORKSPACE --agent AGENT_ID — assign a model profile to an agent
+  kei model-profiles assignment --workspace WORKSPACE --agent AGENT_ID [--json] — show an agent's model profile assignment
+  kei model-profiles unassign PROFILE --workspace WORKSPACE --agent AGENT_ID — remove an agent's model profile assignment
+  kei model-profiles set-agent-default PROFILE --workspace WORKSPACE --agent AGENT_ID — set an agent's default model profile
+  kei model-profiles readiness PROFILE --workspace WORKSPACE — check a profile's credential readiness
+  kei model-profiles test --endpoint URL | test PROFILE [--workspace WORKSPACE] — validates the endpoint like the console; no provider call
+  kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json] — manage stored model credentials and their status
+  kei diagnostics organization get [--json] | set --mode enabled|opt_in [--json] [--yes] — view or set the organization's diagnostics mode
+  kei diagnostics agent --workspace WORKSPACE --agent AGENT_ID --opt-in=true|false [--json] [--yes] — opt an agent in or out of diagnostics
+  kei diagnostics installation --installation INSTALLATION_ID --opt-in=true|false [--json] [--yes] — opt an installation in or out of diagnostics
+  kei feedback --description TEXT [--file PATH] [--screenshot PATH] [--session PATH] [--export claude|claude-desktop|codex|opencode] [--yes] — send product feedback (--session: repeatable file paths, or one session ID with --export; --export claude-desktop takes --file ZIP_OR_CONVERSATIONS_JSON and --session UUID_OR_NAME; transcripts are redacted before upload)
+  kei docs [--base-url URL] — list docs pages
+  kei docs <slug> — print a docs page
+  kei --version — print the version
+  kei help — print this help
+
+Run "kei <command> -h" for a command's flags.

@@ -43,9 +43,7 @@ func agentWorkspaceQuery(command, workspace string, session *apiSession, stderr 
 // can give it agent permissions straight away.
 // usageAgentsListCreate is the kei help entry for kei agents list and
 // kei agents create.
-var usageAgentsListCreate = []usageEntry{
-	{usage: "kei agents list [--workspace WORKSPACE] [--json] | create --name NAME [--description TEXT] [--workspace WORKSPACE] [--yes] [--json]", summary: "list agents, or create an agent with its own principal"},
-}
+var usageAgentsListCreate = registerUsage(usageAreaWorkspaces, 70, "kei agents list [--workspace WORKSPACE] [--json] | create --name NAME [--description TEXT] [--workspace WORKSPACE] [--yes] [--json]", "list agents, or create an agent with its own principal")
 
 func runAgentCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("agents", "create", "Create an agent", stdout, stderr)

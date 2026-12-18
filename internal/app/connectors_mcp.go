@@ -345,9 +345,7 @@ func suggestConnectorSlug(value string) string {
 
 // usageConnectorsTemplates is the kei help entry for kei connectors
 // templates.
-var usageConnectorsTemplates = []usageEntry{
-	{usage: "kei connectors templates [--json]", summary: "list connector template IDs, kinds and labels"},
-}
+var usageConnectorsTemplates = registerUsage(usageAreaConnectors, 40, "kei connectors templates [--json]", "list connector template IDs, kinds and labels")
 
 func runConnectorsTemplates(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("connectors", "templates", "List connector templates", stdout, stderr)
