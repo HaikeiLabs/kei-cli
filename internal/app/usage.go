@@ -38,7 +38,7 @@ func concatUsage(lists ...[]usageEntry) []usageEntry {
 var usageAreas = []usageArea{
 	{title: "Login and setup", entries: concatUsage(usageLogin, usageSetup, usageConnect, usageLogout, usageUpgrade, usageHarness, usageHarnessOpenWebUI, usageSkills)},
 	{title: "Runtimes", entries: concatUsage(usageRuntime, usageRuntimeUpdate, usageRuntimeService, usageDoctor, usageBotList, usageBotInit, usageBotCredential, usageBotAgents, usageBotStatus, usageBotConnections, usageBotUpdate, usageBotDelete, usageBotBind, usageBotRevoke)},
-	{title: "Workspaces and groups", entries: concatUsage(usageWorkspaces, usageOverview, usageUsers, usageServicePrincipals, usageGroups, usageGroupsUpdate, usageGroupsChildren, usageGroupsMembers, usageAgentsMove, usageAgentsDelete, usageDirectorySync)},
+	{title: "Workspaces and groups", entries: concatUsage(usageWorkspaces, usageOverview, usageUsers, usageServicePrincipals, usageAgentsListCreate, usageAgentsMove, usageAgentsDelete, usageGroups, usageGroupsUpdate, usageGroupsChildren, usageGroupsMembers, usageDirectorySync)},
 	{title: "Policies", entries: concatUsage(usagePolicy, usagePolicies, usageAccessGrant)},
 	{title: "Connectors", entries: concatUsage(usageConnectors, usageConnectorsConnect, usageConnectorsUpdate, usageConnectorsTemplates, usageConnectorsManifests, usageConnectorBindings)},
 	{title: "Audit", entries: concatUsage(usageAuditQuery, usageAuditExport, usageAuditKeys, usageAuditDecrypt), note: "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md"},
