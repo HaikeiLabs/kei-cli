@@ -446,12 +446,15 @@ func runWorkspaceMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Re
 }
 
 // resolveMemberUser resolves the USER argument of members add: a user ID is
-// sent as-is; anything else is an email matched case-insensitively against
-// the users list (every page). An email matching no user or several users is
-// an error, so the CLI never guesses.
+// sent in its parsed canonical form (the server accepts uppercase, undashed
+// and {braced} UUIDs, but the members list stores canonical ones, so the
+// already-a-member comparison must not depend on how the ID was typed);
+// anything else is an email matched case-insensitively against the users
+// list (every page). An email matching no user or several users is an error,
+// so the CLI never guesses.
 func resolveMemberUser(session *apiSession, user string) (string, error) {
-	if _, err := uuid.Parse(user); err == nil {
-		return user, nil
+	if id, err := uuid.Parse(user); err == nil {
+		return id.String(), nil
 	}
 	email := strings.TrimSpace(user)
 	all, err := listAllUsers(session, 200)
@@ -633,9 +636,14 @@ func resolveScopedWorkspace(ctx context.Context, client *http.Client, baseURL, c
 
 // resolveWorkspaceRow resolves a workspace NAME or ID against the org
 // workspaces list and returns the full row, so commands can name the
-// workspace in their messages. IDs match exactly; names match exactly and
-// must be unique. Errors list the available workspaces as "name (id)".
+// workspace in their messages. IDs match on the parsed canonical form (the
+// server accepts uppercase, undashed and {braced} UUIDs; the list stores
+// canonical ones); names match exactly and must be unique. Errors list the
+// available workspaces as "name (id)".
 func resolveWorkspaceRow(ctx context.Context, client *http.Client, baseURL, cliToken, value string) (workspaceInfo, error) {
+	if id, err := uuid.Parse(value); err == nil {
+		value = id.String()
+	}
 	workspaces, err := listWorkspaces(ctx, client, baseURL, cliToken)
 	if err != nil {
 		return workspaceInfo{}, fmt.Errorf("resolve workspace: %w", err)

@@ -71,6 +71,16 @@ const workspaceMembersOtherResponse = `[
 	{"workspace_id":"` + testWorkspaceID + `","user_id":"66666666-6666-6666-6666-666666666666","role":"admin","joined_at":"2026-12-11T10:00:00Z"}
 ]`
 
+// variantAdminID is an admin member whose UUID contains hex letters, so the
+// uppercase, undashed and {braced} forms the server accepts are
+// distinguishable from the canonical form the members list stores.
+const variantAdminID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+// workspaceMembersVariantAdminResponse lists only that admin.
+const workspaceMembersVariantAdminResponse = `[
+	{"workspace_id":"` + testWorkspaceID + `","user_id":"` + variantAdminID + `","email":"grace@example.com","role":"admin","joined_at":"2026-12-11T10:00:00Z"}
+]`
+
 // requireMembersGet serves the members GET the add command makes before it
 // writes, so it can refuse to overwrite an existing member's role.
 func requireMembersGet(t *testing.T, w http.ResponseWriter, r *http.Request, body string) {
@@ -579,6 +589,107 @@ func TestWorkspacesMembersAddExistingMemberSameRoleNoWrite(t *testing.T) {
 	}
 	if out := stdout.String(); !strings.Contains(out, "already has role member") {
 		t.Fatalf("same-role output = %q", out)
+	}
+}
+
+// TestWorkspacesMembersAddExistingMemberTypedIDVariantsNoWrite covers the
+// demote hazard: the server accepts uppercase, undashed and {braced} UUIDs,
+// but the members list stores canonical ones. An existing admin typed in a
+// variant form must still be recognized, so no --role means nothing is sent.
+func TestWorkspacesMembersAddExistingMemberTypedIDVariantsNoWrite(t *testing.T) {
+	for name, typed := range map[string]string{
+		"uppercase": strings.ToUpper(variantAdminID),
+		"undashed":  strings.ReplaceAll(variantAdminID, "-", ""),
+		"braced":    "{" + strings.ToUpper(variantAdminID) + "}",
+	} {
+		t.Run(name, func(t *testing.T) {
+			server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/organizations/org-1/workspaces":
+					requireOrgWorkspacesList(t, r)
+					_, _ = w.Write([]byte(workspaceListResponse))
+				case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+					if r.Method == http.MethodGet {
+						requireMembersGet(t, w, r, workspaceMembersVariantAdminResponse)
+						return
+					}
+					t.Fatalf("add demoted an admin typed as %s: %s %s", typed, r.Method, r.URL.Path)
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			// The admin is already a member; without --role nothing changes.
+			if code := runWorkspaceCommand([]string{"members", "add", "Main", typed, "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+				t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+			}
+			if out := stdout.String(); !strings.Contains(out, "already a member") || !strings.Contains(out, "role admin") {
+				t.Fatalf("already-member output for %s = %q", typed, out)
+			}
+		})
+	}
+}
+
+// TestWorkspacesMembersAddRoleChangeTypedIDSendsCanonical covers the wire
+// form: the POST body carries the parsed canonical UUID, not the typed one.
+func TestWorkspacesMembersAddRoleChangeTypedIDSendsCanonical(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersVariantAdminResponse)
+				return
+			}
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			if body := readBody(t, r); !strings.Contains(body, `"user_id":"`+variantAdminID+`"`) {
+				t.Fatalf("POST body should carry the canonical ID: %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"updated"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", strings.ToUpper(variantAdminID), "--role", "member", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if out := stdout.String(); !strings.Contains(out, "Changed role") || !strings.Contains(out, "from admin to member") {
+		t.Fatalf("role change output = %q", out)
+	}
+}
+
+// TestWorkspacesMembersAddWorkspaceIDTypedVariant covers the workspace side:
+// a WORKSPACE positional typed as a {braced} UUID still resolves to the
+// workspace row (resolveWorkspaceRow matches on the parsed canonical form).
+func TestWorkspacesMembersAddWorkspaceIDTypedVariant(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			if body := readBody(t, r); !strings.Contains(body, `"user_id":"55555555-5555-5555-5555-555555555555"`) {
+				t.Fatalf("POST body = %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"added"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "{" + strings.ToUpper(testWorkspaceID) + "}", "55555555-5555-5555-5555-555555555555", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if out := stdout.String(); !strings.Contains(out, "Added") || !strings.Contains(out, "Main") {
+		t.Fatalf("add output = %q", out)
 	}
 }
 
