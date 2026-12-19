@@ -151,3 +151,18 @@ func TestBoundedJSONResponsesRejectOversize(t *testing.T) {
 		})
 	}
 }
+
+func TestBotStatusReportsHTML404(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const base = "https://example.test"
+	t.Setenv("KEI_WEB_URL", base)
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader("<html>not found</html>")), Request: r}, nil
+	})}
+	store := &memoryCredentialStore{server: base, token: testToken("org-1")}
+	var stdout, stderr bytes.Buffer
+	code := runBotStatusCommand([]string{"--installation", updateInstallationID}, &stdout, &stderr, client, store)
+	if code != 1 || !strings.Contains(stderr.String(), "returned HTML") || !strings.Contains(stderr.String(), "404") {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}

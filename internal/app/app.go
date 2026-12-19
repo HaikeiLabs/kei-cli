@@ -801,6 +801,9 @@ func doRequestWithLimit(client *http.Client, req *http.Request, successLimit int
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		if err := checkHTMLFallthrough(resp, body); err != nil {
+			return resp.StatusCode, body, err
+		}
 		return resp.StatusCode, body, nil
 	}
 	body, err := readResponse(resp.Body, successLimit)
