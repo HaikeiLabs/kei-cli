@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
@@ -49,6 +50,10 @@ type fakeConsole struct {
 	// workspacesJSON overrides the access-aware workspace list answer when
 	// non-empty, so tests can resolve workspace names other than Main.
 	workspacesJSON string
+	// rawHook, when set, sees every raw request before the consoleRequest
+	// translation and returns true when it handled it (used to hang requests
+	// on the real request context).
+	rawHook func(w http.ResponseWriter, r *http.Request) bool
 }
 
 // readyCredentialStoreJSON is the readiness answer for a ready org store.
@@ -68,6 +73,9 @@ func newFakeConsole(t *testing.T, respond func(w http.ResponseWriter, r consoleR
 	t.Helper()
 	fake := &fakeConsole{t: t, respond: respond}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fake.rawHook != nil && fake.rawHook(w, r) {
+			return
+		}
 		// Answer the access-aware workspace list so --workspace NAME resolves
 		// to testWorkspaceID. Not recorded: tests count console traffic.
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/organizations/") && strings.HasSuffix(r.URL.Path, "/workspaces") {
@@ -914,7 +922,7 @@ func TestConnectorsConnectPollsUntilConnected(t *testing.T) {
 	store.token = workspaceTestToken()
 
 	origWait := connectWait
-	connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+	connectWait = func(context.Context, time.Duration) bool { return true }
 	defer func() { connectWait = origWait }()
 
 	code, stdout, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main", "--no-browser")
@@ -1072,7 +1080,7 @@ func TestConnectorsConnectTimeout(t *testing.T) {
 	store.token = workspaceTestToken()
 
 	origWait := connectWait
-	connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+	connectWait = func(context.Context, time.Duration) bool { return true }
 	defer func() { connectWait = origWait }()
 	origTimeout := connectPollMaxDuration
 	connectPollMaxDuration = time.Millisecond
@@ -1179,7 +1187,7 @@ func TestConnectorsConnectPrintsOneWaitingLineAndStatusOnlyOnChange(t *testing.T
 	store.token = workspaceTestToken()
 
 	origWait := connectWait
-	connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+	connectWait = func(context.Context, time.Duration) bool { return true }
 	defer func() { connectWait = origWait }()
 
 	code, stdout, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main", "--no-browser")
@@ -1313,7 +1321,7 @@ func TestConnectorsConnectTimeoutRetryCommandIsPasteable(t *testing.T) {
 				}
 			}
 			origWait := connectWait
-			connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+			connectWait = func(context.Context, time.Duration) bool { return true }
 			defer func() { connectWait = origWait }()
 			origTimeout := connectPollMaxDuration
 			connectPollMaxDuration = time.Millisecond
@@ -1336,11 +1344,155 @@ func TestConnectorsConnectTimeoutRetryCommandIsPasteable(t *testing.T) {
 // TestConnectorsConnectInterruptHintOnSignal: an interrupt while the command
 // waits prints the same never-approved hint and retry command, and exits
 // non-zero (HAI-1483 review B3).
+// newHangingConnectConsole is a fake console whose connector is active but
+// whose :connect polls hang: the first hangAfterPoll polls answer pending,
+// after that each poll signals pollStarted (non-blocking) and blocks until
+// the client gives up. With a short server.Client().Timeout this simulates
+// a network timeout; with a real signal it simulates a hung request that an
+// interrupt must cancel (HAI-1483 review).
+func newHangingConnectConsole(t *testing.T, hangAfterPoll int, pollStarted chan<- struct{}) (*fakeConsole, *httptest.Server, *memoryCredentialStore) {
+	t.Helper()
+	pollCount := 0
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch {
+		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"active","capabilities":[{"name":"issue.read"}]}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
+			_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	})
+	fake.rawHook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, ":connect") {
+			return false
+		}
+		pollCount++
+		if pollCount <= hangAfterPoll {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"pending"}`))
+			return true
+		}
+		select {
+		case pollStarted <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done() // hold the request until the client gives up
+		return true
+	}
+	store.token = workspaceTestToken()
+	return fake, server, store
+}
+
+// runInterruptedConnect runs the connect flow against a hanging server and
+// delivers sig after the hung poll has started. It asserts the command ends
+// quickly with the never-approved hint and retry command and without the
+// raw context error.
+func runInterruptedConnect(t *testing.T, server *httptest.Server, store *memoryCredentialStore, pollStarted chan struct{}, sig syscall.Signal) (int, string) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-pollStarted:
+		case <-done:
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+		select {
+		case <-done:
+			return
+		default:
+		}
+		_ = syscall.Kill(os.Getpid(), sig)
+	}()
+	start := time.Now()
+	code, _, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--no-browser")
+	elapsed := time.Since(start)
+	close(done)
+	if code == 0 {
+		t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("interrupt took %s, want under 2s", elapsed)
+	}
+	for _, want := range []string{
+		"never approved",
+		"Try again with: kei connectors connect " + testConnectorID,
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+	if strings.Contains(stderr, "context canceled") {
+		t.Fatalf("stderr leaks the raw context error:\n%s", stderr)
+	}
+	return code, stderr
+}
+
+// TestConnectorsConnectInterruptCancelsHungFirstPoll: SIGINT while the first
+// poll request hangs must cancel the request at once, print the
+// never-approved hint and retry command, and leave non-zero (HAI-1483 review
+// blocker: the signal was acted on only after the request ended, up to 30s).
+func TestConnectorsConnectInterruptCancelsHungFirstPoll(t *testing.T) {
+	pollStarted := make(chan struct{}, 1)
+	_, server, store := newHangingConnectConsole(t, 0, pollStarted)
+	server.Client().Timeout = 2 * time.Second // bound the hang on the failure path
+	runInterruptedConnect(t, server, store, pollStarted, syscall.SIGINT)
+}
+
+// TestConnectorsConnectInterruptCancelsHungLaterPoll: same, but the first
+// poll answers pending and the second one hangs.
+func TestConnectorsConnectInterruptCancelsHungLaterPoll(t *testing.T) {
+	pollStarted := make(chan struct{}, 1)
+	_, server, store := newHangingConnectConsole(t, 1, pollStarted)
+	server.Client().Timeout = 2 * time.Second
+	origInterval := connectPollInterval
+	connectPollInterval = 10 * time.Millisecond // the first wait must not dominate the test
+	defer func() { connectPollInterval = origInterval }()
+	runInterruptedConnect(t, server, store, pollStarted, syscall.SIGINT)
+}
+
+// TestConnectorsConnectSIGTERMCancelsHungFirstPoll: SIGTERM behaves like
+// SIGINT while a poll request hangs.
+func TestConnectorsConnectSIGTERMCancelsHungFirstPoll(t *testing.T) {
+	pollStarted := make(chan struct{}, 1)
+	_, server, store := newHangingConnectConsole(t, 0, pollStarted)
+	server.Client().Timeout = 2 * time.Second
+	runInterruptedConnect(t, server, store, pollStarted, syscall.SIGTERM)
+}
+
+// TestConnectorsConnectHungPollTimeoutGetsRetryCommand: a poll that fails on
+// its own (network timeout, no signal) must also end with the never-approved
+// hint and retry command, not only the raw error.
+func TestConnectorsConnectHungPollTimeoutGetsRetryCommand(t *testing.T) {
+	_, server, store := newHangingConnectConsole(t, 0, nil)
+	server.Client().Timeout = 150 * time.Millisecond // the client itself gives up
+
+	start := time.Now()
+	code, _, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--no-browser")
+	elapsed := time.Since(start)
+	if code == 0 {
+		t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("timed-out poll took %s, want under 2s", elapsed)
+	}
+	for _, want := range []string{
+		"never approved",
+		"Try again with: kei connectors connect " + testConnectorID,
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
 func TestConnectorsConnectInterruptHintOnSignal(t *testing.T) {
 	_, server, store := newTimeoutConnectConsole(t)
 
 	origWait := connectWait
-	connectWait = func(time.Duration, <-chan os.Signal) bool { return false }
+	connectWait = func(context.Context, time.Duration) bool { return false }
 	defer func() { connectWait = origWait }()
 	origTimeout := connectPollMaxDuration
 	connectPollMaxDuration = time.Minute

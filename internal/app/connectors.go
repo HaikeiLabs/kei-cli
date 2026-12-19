@@ -52,24 +52,15 @@ var openConnectorConsentURL = browser.OpenURL
 var connectPollSleep = time.Sleep
 
 // connectWait pauses one poll interval for the connect flow and reports
-// whether to keep polling; it returns false when the user interrupts the
-// command with SIGINT or SIGTERM, overridden in tests.
-var connectWait = func(interval time.Duration, sigCh <-chan os.Signal) bool {
+// whether to keep polling; it returns false when the flow's context is done
+// (the user interrupted with SIGINT or SIGTERM), overridden in tests.
+var connectWait = func(ctx context.Context, interval time.Duration) bool {
 	select {
-	case <-sigCh:
+	case <-ctx.Done():
 		return false
 	case <-time.After(interval):
 		return true
 	}
-}
-
-// connectInterruptSignals returns the channel that carries SIGINT/SIGTERM
-// while the connect flow waits, plus a stop function that restores the
-// default handling.
-func connectInterruptSignals() (<-chan os.Signal, func()) {
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
-	return sigCh, func() { signal.Stop(sigCh) }
 }
 
 // connectWaitHint renders the total wait for the waiting hint: whole minutes
@@ -336,6 +327,12 @@ func (s *connectorSession) do(method, path string, body any) ([]byte, error) {
 	return s.doPath(method, "/api/v1/data-connectors"+path, body)
 }
 
+// doCtx sends one request like do, but binds it to ctx so an interrupt
+// cancels the in-flight request (HAI-1483).
+func (s *connectorSession) doCtx(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return s.doPathWithQueryCtx(ctx, method, "/api/v1/data-connectors"+path, nil, body)
+}
+
 // doPath sends one workspace-scoped request and returns the response body, or
 // an error carrying the console's message and HTTP status.
 func (s *connectorSession) doPath(method, path string, body any) ([]byte, error) {
@@ -343,6 +340,10 @@ func (s *connectorSession) doPath(method, path string, body any) ([]byte, error)
 }
 
 func (s *connectorSession) doPathWithQuery(method, path string, extraQuery url.Values, body any) ([]byte, error) {
+	return s.doPathWithQueryCtx(context.Background(), method, path, extraQuery, body)
+}
+
+func (s *connectorSession) doPathWithQueryCtx(ctx context.Context, method, path string, extraQuery url.Values, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -358,7 +359,7 @@ func (s *connectorSession) doPathWithQuery(method, path string, extraQuery url.V
 		}
 	}
 	endpoint := s.baseURL + path + "?" + query.Encode()
-	req, err := http.NewRequestWithContext(context.Background(), method, endpoint, reader)
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -658,8 +659,17 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 
 	deadline := time.Now().Add(connectPollMaxDuration)
 	pollPath := "/" + url.PathEscape(id) + ":connect"
-	sigCh, stopSignals := connectInterruptSignals()
-	defer stopSignals()
+	// The context is canceled by SIGINT or SIGTERM; stop() restores default
+	// handling so a second signal kills the command the normal way.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// On interrupt: restore default handling first so a second signal kills
+	// the command the normal way, then explain what happened (HAI-1483).
+	stopped := func() int {
+		stop()
+		retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
+		return fail(fmt.Errorf("stopped before the browser approval: the link was never approved. Try again with: %s", retry))
+	}
 	// The first poll's value is the baseline: it is the user's OAuth
 	// connection status when the command started, which is not news
 	// (HAI-1483). It is a different field from the connector resource status
@@ -667,9 +677,15 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	lastStatus := ""
 	baselined := false
 	for {
-		payload, err := session.do(http.MethodGet, pollPath, nil)
+		payload, err := session.doCtx(ctx, http.MethodGet, pollPath, nil)
 		if err != nil {
-			return fail(err)
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			// The poll itself failed (network timeout, connection reset):
+			// the approval never happened, so end with the retry command too.
+			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
+			return fail(fmt.Errorf("%v: the link was never approved. Try again with: %s", err, retry))
 		}
 		var pollResult struct {
 			Status       string `json:"status"`
@@ -706,7 +722,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			lastStatus = pollResult.Status
 			_, _ = fmt.Fprintf(stderr, "Status: %s\n", pollResult.Status)
 		}
-		if !connectWait(connectPollInterval, sigCh) {
+		if !connectWait(ctx, connectPollInterval) {
 			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
 			return fail(fmt.Errorf("stopped before the browser approval: the link was never approved. Try again with: %s", retry))
 		}
