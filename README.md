@@ -447,6 +447,19 @@ kei groups members add bug-reporters --agent pedro --workspace Main --yes
 kei groups members remove bug-reporters --agent pedro --workspace Main --yes
 ```
 
+Show an agent (by ID or name) with its workspace, status, connection and model profile; `--json` stdout is the API response:
+
+```sh
+kei agents get pedro --workspace Main [--json]
+```
+
+Update an agent's name or description. The PUT replaces the whole object, so the command reads the agent first and sends every writeable field — description, connection and model profile included — back unchanged; only the flags you pass change, and an explicit `--description ""` clears the description. `--workspace` (name or ID) must name the workspace the agent is in: a mismatch is refused before anything is written, so the command never touches an agent in another workspace. `--json` stdout remains the API response:
+
+```sh
+kei agents update pedro --name "Sales intake" --workspace Main
+kei agents update pedro --description "Handles billing questions" --workspace Main
+```
+
 Move an agent (by ID or name) and its workspace-bound resources with an explicit plan. Dry runs never write; normal moves preview, refuse unresolved blockers, and require confirmation unless `--yes` is supplied:
 
 ```sh
