@@ -376,6 +376,17 @@ kei workspaces list
 kei workspaces list --json
 ```
 
+Show one workspace (its identity plus the organization's billing profile),
+rename it, or set the current workspace by name or ID. `kei workspaces use`
+still saves the workspace's name, so `--workspace`-less commands keep
+resolving it:
+
+```sh
+kei workspaces get e2e --json
+kei workspaces use e2e
+kei workspaces use 55555555-5555-5555-5555-555555555555
+```
+
 Create a workspace (organization admins). The server records you as its
 creator and grants you initial membership:
 
@@ -392,6 +403,20 @@ organization admin:
 kei workspaces members list e2e --json
 kei workspaces members add e2e ada@example.com
 kei workspaces members add e2e 55555555-5555-5555-5555-555555555555 --role admin --yes
+```
+
+Show, rename or delete a workspace. WORKSPACE is a name or an ID. `get`
+merges the workspace's identity with the organization's billing profile (the
+billing Get route is keyed by organization); `update` renames via the
+catalog's `update_mask=name` route; `delete` cascades — members, groups,
+agents, connectors and connector bindings, policies and access grants are
+deleted with the workspace — and requires confirmation unless `--yes`. The
+organization default workspace cannot be deleted:
+
+```sh
+kei workspaces get e2e --json
+kei workspaces update e2e --name e2e-renamed
+kei workspaces delete e2e-renamed --yes
 ```
 
 The catalog has no route to remove a workspace member, so there is no
