@@ -7,15 +7,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -47,6 +50,74 @@ var openConnectorConsentURL = browser.OpenURL
 
 // connectPollSleep is the sleep between connection-status polls, overridden in tests.
 var connectPollSleep = time.Sleep
+
+// connectWait pauses one poll interval for the connect flow and reports
+// whether to keep polling; it returns false when the user interrupts the
+// command with SIGINT or SIGTERM, overridden in tests.
+var connectWait = func(interval time.Duration, sigCh <-chan os.Signal) bool {
+	select {
+	case <-sigCh:
+		return false
+	case <-time.After(interval):
+		return true
+	}
+}
+
+// connectInterruptSignals returns the channel that carries SIGINT/SIGTERM
+// while the connect flow waits, plus a stop function that restores the
+// default handling.
+func connectInterruptSignals() (<-chan os.Signal, func()) {
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	return sigCh, func() { signal.Stop(sigCh) }
+}
+
+// connectWaitHint renders the total wait for the waiting hint: whole minutes
+// as "N minutes", Go's duration string otherwise (tests override the
+// constant).
+func connectWaitHint(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	}
+	return d.String()
+}
+
+// shellQuoteArgument quotes s so a POSIX shell reads it as one argument,
+// leaving values made of safe characters bare.
+func shellQuoteArgument(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-' || r == '_' || r == '.' || r == '/' || r == '@' || r == '+' || r == ':' || r == '=':
+		default:
+			safe = false
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// connectRetryCommand builds the command a user can paste to retry the
+// connect. The --workspace flag is included only when the user passed it:
+// a workspace that came from the saved choice, KEI_WORKSPACE or the server
+// default resolves the same way on a rerun. Values a shell would treat
+// specially are quoted (HAI-1483).
+func connectRetryCommand(id, workspace string, workspaceSet, noBrowser bool) string {
+	retry := "kei connectors connect " + id
+	if workspaceSet && workspace != "" {
+		retry += " --workspace " + shellQuoteArgument(workspace)
+	}
+	if noBrowser {
+		retry += " --no-browser"
+	}
+	return retry
+}
 
 // connectPollInterval is the delay between connection-status polls, overridden
 // in tests.
@@ -519,6 +590,12 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	if !ok || !requireConnectorID("connect", id, stderr) {
 		return 2
 	}
+	workspaceSet := false
+	lc.fs.Visit(func(f *flag.Flag) {
+		if f.Name == "workspace" {
+			workspaceSet = true
+		}
+	})
 	session, ok := openConnectorSession("connect", ws, stderr, client, store)
 	if !ok {
 		return 1
@@ -577,13 +654,18 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	}
 	fmt.Fprintf(stdout, "Connect your account for connector %s.\n", id)
 	presentConsentURL(stdout, startResult.AuthURL, *noBrowser)
-	fmt.Fprintln(stderr, "Waiting for you to approve in the browser...")
+	fmt.Fprintf(stderr, "Waiting for you to approve in the browser... (waits up to %s; run the same command again to retry)\n", connectWaitHint(connectPollMaxDuration))
 
 	deadline := time.Now().Add(connectPollMaxDuration)
 	pollPath := "/" + url.PathEscape(id) + ":connect"
-	// The connector's status before the connect started is the baseline: the
-	// user already knows it, so only a change is worth a line (HAI-1483).
-	lastStatus := current.Status
+	sigCh, stopSignals := connectInterruptSignals()
+	defer stopSignals()
+	// The first poll's value is the baseline: it is the user's OAuth
+	// connection status when the command started, which is not news
+	// (HAI-1483). It is a different field from the connector resource status
+	// and must not be compared against it.
+	lastStatus := ""
+	baselined := false
 	for {
 		payload, err := session.do(http.MethodGet, pollPath, nil)
 		if err != nil {
@@ -611,20 +693,23 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 		}
 
 		if time.Now().After(deadline) {
-			retry := fmt.Sprintf("kei connectors connect %s --workspace %s", id, ws.value)
-			if *noBrowser {
-				retry += " --no-browser"
-			}
+			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
 			return fail(fmt.Errorf("timed out waiting for you to approve the connection in the browser: the link was never approved. Try again with: %s", retry))
 		}
 		// A status line per poll drowned the one thing the user had to do
-		// (HAI-1483). Print only a change, and on stderr so stdout stays
-		// machine-readable.
-		if pollResult.Status != lastStatus {
+		// (HAI-1483). Print only a change from the first poll, and on stderr
+		// so stdout stays machine-readable.
+		if !baselined {
+			baselined = true
+			lastStatus = pollResult.Status
+		} else if pollResult.Status != lastStatus {
 			lastStatus = pollResult.Status
 			_, _ = fmt.Fprintf(stderr, "Status: %s\n", pollResult.Status)
 		}
-		connectPollSleep(connectPollInterval)
+		if !connectWait(connectPollInterval, sigCh) {
+			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
+			return fail(fmt.Errorf("stopped before the browser approval: the link was never approved. Try again with: %s", retry))
+		}
 	}
 }
 

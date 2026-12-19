@@ -16,10 +16,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -44,6 +46,9 @@ type fakeConsole struct {
 	readiness         string
 	readinessStatus   int
 	readinessRequests []consoleRequest
+	// workspacesJSON overrides the access-aware workspace list answer when
+	// non-empty, so tests can resolve workspace names other than Main.
+	workspacesJSON string
 }
 
 // readyCredentialStoreJSON is the readiness answer for a ready org store.
@@ -67,7 +72,13 @@ func newFakeConsole(t *testing.T, respond func(w http.ResponseWriter, r consoleR
 		// to testWorkspaceID. Not recorded: tests count console traffic.
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/organizations/") && strings.HasSuffix(r.URL.Path, "/workspaces") {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main"}]`))
+			fake.mu.Lock()
+			workspaces := fake.workspacesJSON
+			fake.mu.Unlock()
+			if workspaces == "" {
+				workspaces = `[{"id":"` + testWorkspaceID + `","name":"Main"}]`
+			}
+			_, _ = w.Write([]byte(workspaces))
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1" {
@@ -902,9 +913,9 @@ func TestConnectorsConnectPollsUntilConnected(t *testing.T) {
 	})
 	store.token = workspaceTestToken()
 
-	origSleep := connectPollSleep
-	connectPollSleep = func(d time.Duration) {}
-	defer func() { connectPollSleep = origSleep }()
+	origWait := connectWait
+	connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+	defer func() { connectWait = origWait }()
 
 	code, stdout, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main", "--no-browser")
 	if code != 0 {
@@ -1045,7 +1056,7 @@ func TestConnectorsConnect400(t *testing.T) {
 func TestConnectorsConnectTimeout(t *testing.T) {
 	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
 		if r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID {
-			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","capabilities":[{"name":"issue.read"}]}`))
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"active","capabilities":[{"name":"issue.read"}]}`))
 			return
 		}
 		if r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect") {
@@ -1060,9 +1071,9 @@ func TestConnectorsConnectTimeout(t *testing.T) {
 	})
 	store.token = workspaceTestToken()
 
-	origSleep := connectPollSleep
-	connectPollSleep = func(d time.Duration) {}
-	defer func() { connectPollSleep = origSleep }()
+	origWait := connectWait
+	connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+	defer func() { connectWait = origWait }()
 	origTimeout := connectPollMaxDuration
 	connectPollMaxDuration = time.Millisecond
 	defer func() { connectPollMaxDuration = origTimeout }()
@@ -1107,7 +1118,7 @@ func TestConnectorsConnectReportsBrowserOpenFailureAndKeepsURLVisible(t *testing
 	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
 		switch {
 		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
-			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"reconnect_required","capabilities":[{"name":"issue.read"}]}`))
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"active","capabilities":[{"name":"issue.read"}]}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
 			_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.Path, ":connect"):
@@ -1147,7 +1158,7 @@ func TestConnectorsConnectPrintsOneWaitingLineAndStatusOnlyOnChange(t *testing.T
 	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
 		switch {
 		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
-			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"reconnect_required","capabilities":[{"name":"issue.read"}]}`))
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"active","capabilities":[{"name":"issue.read"}]}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
 			_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
 		case r.Method == http.MethodGet && strings.HasSuffix(r.Path, ":connect"):
@@ -1167,9 +1178,9 @@ func TestConnectorsConnectPrintsOneWaitingLineAndStatusOnlyOnChange(t *testing.T
 	})
 	store.token = workspaceTestToken()
 
-	origSleep := connectPollSleep
-	connectPollSleep = func(time.Duration) {}
-	defer func() { connectPollSleep = origSleep }()
+	origWait := connectWait
+	connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+	defer func() { connectWait = origWait }()
 
 	code, stdout, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main", "--no-browser")
 	if code != 0 {
@@ -1180,6 +1191,11 @@ func TestConnectorsConnectPrintsOneWaitingLineAndStatusOnlyOnChange(t *testing.T
 	}
 	if n := strings.Count(stderr, "Waiting for you to approve in the browser..."); n != 1 {
 		t.Fatalf("waiting line count = %d, want 1:\n%s", n, stderr)
+	}
+	for _, want := range []string{"waits up to 10 minutes", "run the same command again to retry"} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("waiting line missing %q:\n%s", want, stderr)
+		}
 	}
 	if strings.Contains(stdout, "Status: reconnect_required") || strings.Contains(stderr, "Status: reconnect_required") {
 		t.Fatalf("repeated the connector's pre-connect status:\nstdout=%s\nstderr=%s", stdout, stderr)
@@ -1216,6 +1232,160 @@ func TestConnectorsReconnectReportsBrowserOpenFailureAndKeepsURLVisible(t *testi
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// newTimeoutConnectConsole is a fake console whose connector is active but
+// whose OAuth connection never gets approved: every poll answers
+// reconnect_required, so the connect loop runs until its deadline fires.
+func newTimeoutConnectConsole(t *testing.T) (*fakeConsole, *httptest.Server, *memoryCredentialStore) {
+	t.Helper()
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch {
+		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"active","capabilities":[{"name":"issue.read"}]}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
+			_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.Path, ":connect"):
+			_, _ = w.Write([]byte(`{"status":"reconnect_required"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	})
+	fake.workspacesJSON = `[{"id":"` + testWorkspaceID + `","name":"Main"},{"id":"44444444-4444-4444-4444-444444444444","name":"My Team"},{"id":"55555555-5555-5555-5555-555555555555","name":"O'Brien"}]`
+	store.token = workspaceTestToken()
+	return fake, server, store
+}
+
+// TestConnectorsConnectTimeoutRetryCommandIsPasteable: the retry hint must
+// work when pasted into a shell (HAI-1483 review B1). A workspace that comes
+// from the server default or the saved choice resolves the same way on a
+// rerun, so the flag is omitted; a workspace the user typed is included,
+// quoted when a shell would treat it specially.
+func TestConnectorsConnectTimeoutRetryCommandIsPasteable(t *testing.T) {
+	cases := []struct {
+		name       string
+		savedName  string
+		args       []string
+		wantRetry  string
+		wantAbsent string
+	}{
+		{
+			name:       "server default workspace omits the flag",
+			args:       []string{"connect", testConnectorID, "--no-browser"},
+			wantRetry:  "Try again with: kei connectors connect " + testConnectorID + " --no-browser",
+			wantAbsent: "--workspace",
+		},
+		{
+			name:       "saved workspace omits the flag",
+			args:       []string{"connect", testConnectorID, "--no-browser"},
+			savedName:  "Main",
+			wantRetry:  "Try again with: kei connectors connect " + testConnectorID + " --no-browser",
+			wantAbsent: "--workspace",
+		},
+		{
+			name:      "workspace name with spaces is quoted",
+			args:      []string{"connect", testConnectorID, "--workspace", "My Team", "--no-browser"},
+			wantRetry: "Try again with: kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser",
+		},
+		{
+			name:      "workspace name with a quote is quoted",
+			args:      []string{"connect", testConnectorID, "--workspace", "O'Brien", "--no-browser"},
+			wantRetry: "Try again with: kei connectors connect " + testConnectorID + ` --workspace 'O'\''Brien' --no-browser`,
+		},
+		{
+			name:      "plain workspace name stays bare",
+			args:      []string{"connect", testConnectorID, "--workspace", "Main", "--no-browser"},
+			wantRetry: "Try again with: kei connectors connect " + testConnectorID + " --workspace Main --no-browser",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("KEI_WORKSPACE", "")
+			t.Setenv("KEI_WORKSPACE_ID", "")
+			_, server, store := newTimeoutConnectConsole(t)
+			if tc.savedName != "" {
+				if err := saveCurrentWorkspace(server.URL, tc.savedName); err != nil {
+					t.Fatalf("save current workspace: %v", err)
+				}
+			}
+			origWait := connectWait
+			connectWait = func(time.Duration, <-chan os.Signal) bool { return true }
+			defer func() { connectWait = origWait }()
+			origTimeout := connectPollMaxDuration
+			connectPollMaxDuration = time.Millisecond
+			defer func() { connectPollMaxDuration = origTimeout }()
+
+			code, _, stderr := runConnectors(t, server, store, "", tc.args...)
+			if code != 1 {
+				t.Fatalf("exit = %d stderr=%s", code, stderr)
+			}
+			if !strings.Contains(stderr, tc.wantRetry) {
+				t.Fatalf("stderr missing %q:\n%s", tc.wantRetry, stderr)
+			}
+			if tc.wantAbsent != "" && strings.Contains(stderr, tc.wantAbsent) {
+				t.Fatalf("stderr must not contain %q:\n%s", tc.wantAbsent, stderr)
+			}
+		})
+	}
+}
+
+// TestConnectorsConnectInterruptHintOnSignal: an interrupt while the command
+// waits prints the same never-approved hint and retry command, and exits
+// non-zero (HAI-1483 review B3).
+func TestConnectorsConnectInterruptHintOnSignal(t *testing.T) {
+	_, server, store := newTimeoutConnectConsole(t)
+
+	origWait := connectWait
+	connectWait = func(time.Duration, <-chan os.Signal) bool { return false }
+	defer func() { connectWait = origWait }()
+	origTimeout := connectPollMaxDuration
+	connectPollMaxDuration = time.Minute
+	defer func() { connectPollMaxDuration = origTimeout }()
+
+	code, _, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "My Team", "--no-browser")
+	if code == 0 {
+		t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
+	}
+	for _, want := range []string{
+		"never approved",
+		"Try again with: kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
+		}
+	}
+}
+
+// TestConnectorsConnectHandlesSIGTERM: a real SIGTERM while the command
+// waits prints the retry hint and exits non-zero (HAI-1483 review B3).
+func TestConnectorsConnectHandlesSIGTERM(t *testing.T) {
+	_, server, store := newTimeoutConnectConsole(t)
+
+	origTimeout := connectPollMaxDuration
+	connectPollMaxDuration = 30 * time.Second
+	defer func() { connectPollMaxDuration = origTimeout }()
+
+	killed := make(chan struct{})
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		close(killed)
+	}()
+	code, _, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--no-browser")
+	<-killed
+	if code == 0 {
+		t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
+	}
+	for _, want := range []string{
+		"never approved",
+		"Try again with: kei connectors connect " + testConnectorID,
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
 	}
 }
