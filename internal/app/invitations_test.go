@@ -293,6 +293,93 @@ func TestInvitationsRevokeRedactsTokenOnTransportError(t *testing.T) {
 	}
 }
 
+func TestInvitationsRevokeBlankArgument(t *testing.T) {
+	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request sent for a blank argument: %s %s", r.Method, r.URL.String())
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	for _, arg := range []string{"", "   ", "\t"} {
+		var stdout, stderr bytes.Buffer
+		if code := runInvitationsCommand([]string{"revoke", arg, "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+			t.Fatalf("revoke %q: exit=%d want 2 stderr=%s", arg, code, stderr.String())
+		}
+		out := stdout.String() + stderr.String()
+		if !strings.Contains(out, "non-blank") {
+			t.Fatalf("revoke %q: message = %q", arg, out)
+		}
+	}
+}
+
+func TestInvitationsHelpUsageLines(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if code := runInvitationsCommand([]string{"list", "--help"}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, &memoryCredentialStore{}); code != 0 {
+		t.Fatalf("list --help exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Usage: kei invitations list [flags]") {
+		t.Fatalf("list help = %q", stdout.String())
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := runInvitationsCommand([]string{"revoke", "--help"}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, &memoryCredentialStore{}); code != 0 {
+		t.Fatalf("revoke --help exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Usage: kei invitations revoke EMAIL|INVITATION_ID [flags]") {
+		t.Fatalf("revoke help = %q", stdout.String())
+	}
+}
+
+func TestInvitationsUsageErrorsExit2(t *testing.T) {
+	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("request sent for a usage error: %s %s", r.Method, r.URL.String())
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	cases := [][]string{
+		{"list", "extra-argument"},
+		{"revoke"},
+		{"revoke", "a@example.com", "b@example.com", "--yes"},
+	}
+	for _, args := range cases {
+		var stdout, stderr bytes.Buffer
+		if code := runInvitationsCommand(args, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+			t.Fatalf("%v: exit=%d want 2 stderr=%s", args, code, stderr.String())
+		}
+	}
+}
+
+func TestInvitationsRevokeRedactsPathEscapedToken(t *testing.T) {
+	// A token the catalog could never send, with characters url.PathEscape
+	// rewrites, so the escaped DELETE URL differs from the raw token.
+	const tricky = "tok/en@exa mple+&=pair"
+	list := `[{
+		"id":"55555555-5555-5555-5555-555555555555","org_id":"org-1","email":"tricky@example.com","role":"member",
+		"token":"` + tricky + `","status":"pending","created_at":"2026-12-10T10:00:00Z","expires_at":"2026-12-17T10:00:00Z"
+	}]`
+	_, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requireInvitationsList(t, r)
+		_, _ = w.Write([]byte(list))
+	})
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method == http.MethodDelete {
+			return nil, &url.Error{Op: "Delete", URL: req.URL.String(), Err: errors.New("connection refused")}
+		}
+		return http.DefaultTransport.RoundTrip(req)
+	})}
+	var stdout, stderr bytes.Buffer
+	if code := runInvitationsCommand([]string{"revoke", "tricky@example.com", "--yes"}, &stdout, &stderr, strings.NewReader(""), client, store); code != 1 {
+		t.Fatalf("exit=%d want 1 stderr=%s", code, stderr.String())
+	}
+	out := stdout.String() + stderr.String()
+	if strings.Contains(out, tricky) {
+		t.Fatalf("transport error printed the raw token: %q", out)
+	}
+	if escaped := url.PathEscape(tricky); strings.Contains(out, escaped) {
+		t.Fatalf("transport error printed the path-escaped token %q: %q", escaped, out)
+	}
+	if !strings.Contains(out, "<redacted>") {
+		t.Fatalf("transport error did not redact the URL: %q", out)
+	}
+}
+
 func TestInvitationsRevokeJSONRebuildsSafeFields(t *testing.T) {
 	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch {

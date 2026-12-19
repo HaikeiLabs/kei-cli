@@ -66,8 +66,14 @@ type invitationWithToken struct {
 // HTTP client error quoting the DELETE URL must not surface it.
 func redactInvitationTokens(message string, tokens []string) string {
 	for _, token := range tokens {
-		if token != "" {
-			message = strings.ReplaceAll(message, token, "<redacted>")
+		if token == "" {
+			continue
+		}
+		message = strings.ReplaceAll(message, token, "<redacted>")
+		// Errors quote the request URL, whose path carries the escaped form
+		// of the token, not the raw one.
+		if escaped := url.PathEscape(token); escaped != token {
+			message = strings.ReplaceAll(message, escaped, "<redacted>")
 		}
 	}
 	return message
@@ -126,7 +132,7 @@ func runInvitationsList(args []string, stdout, stderr io.Writer, client *http.Cl
 }
 
 func runInvitationsRevoke(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("invitations", "revoke", "Revoke a pending invitation", stdout, stderr).WithArgs("EMAIL")
+	lc := newCommandFlags("invitations", "revoke", "Revoke a pending invitation", stdout, stderr).WithArgs("EMAIL|INVITATION_ID")
 	yes := yesFlag(lc.fs)
 	jsonOutput := jsonFlag(lc.fs)
 	if helpRequested(args) {
@@ -136,6 +142,12 @@ func runInvitationsRevoke(args []string, stdout, stderr io.Writer, stdin io.Read
 	pos, err := parsePositionals(lc.fs, args, 1)
 	if err != nil {
 		fmt.Fprintln(stderr, "invitations revoke requires the invitee email or an invitation ID")
+		return 2
+	}
+	// A blank argument would match a pending row with an empty id or email
+	// below; refuse it before any request leaves the CLI.
+	if strings.TrimSpace(pos[0]) == "" {
+		fmt.Fprintln(stderr, "invitations revoke requires a non-blank email or invitation ID")
 		return 2
 	}
 	session, ok := openAPISession("invitations revoke", stderr, client, store)
@@ -220,7 +232,7 @@ func matchPendingInvitations(invitations []invitationWithToken, arg string) (mat
 		if inv.Status != "pending" {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(inv.Email), strings.TrimSpace(arg)) || strings.EqualFold(inv.ID, arg) {
+		if strings.EqualFold(strings.TrimSpace(inv.Email), strings.TrimSpace(arg)) || (inv.ID != "" && strings.EqualFold(inv.ID, arg)) {
 			matches = append(matches, i)
 		}
 	}
