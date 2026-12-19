@@ -24,6 +24,7 @@ type connectFlow struct {
 	stdout          io.Writer
 	stderr          io.Writer
 	kind            string
+	harnessName     string
 	addHarness      bool
 	workspaceID     string
 	installationID  string
@@ -163,6 +164,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		stdout:          stdout,
 		stderr:          stderr,
 		kind:            kind,
+		harnessName:     harnessName,
 		addHarness:      addHarness,
 		workspaceID:     workspaceID,
 		configPath:      configPath,
@@ -181,6 +183,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		}
 		if err := steps.issueCredential(flow); err != nil {
 			fmt.Fprintf(stderr, "connect: credential: %v\n", err)
+			fmt.Fprintf(stderr, "Installation %s was created; inspect it with kei bot list. If it is not needed, remove it with kei bot delete %s.\n", flow.installationID, flow.installationID)
 			return 1
 		}
 		if err := steps.setup(flow); err != nil {
@@ -274,7 +277,7 @@ func connectInitInstallation(f *connectFlow) error {
 	const maxAttempts = 5
 	base := connectInstallationName()
 	name := limitConnectName(base, 128)
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for attempt := 0; ; attempt++ {
 		installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", name, f.workspaceID, io.Discard, f.client, f.store)
 		if err == nil {
 			f.installationID = installation.ID
@@ -285,20 +288,19 @@ func connectInitInstallation(f *connectFlow) error {
 		}
 		var status *httpStatusError
 		var apiErr aipError
-		if !errors.As(err, &status) || status.StatusCode != http.StatusConflict || json.Unmarshal(status.body, &apiErr) != nil || apiErr.Detail.Reason != "ALREADY_EXISTS" || apiErr.Detail.Message != "an installation with this name already exists" {
+		if !errors.As(err, &status) || status.StatusCode != http.StatusConflict || json.Unmarshal(status.body, &apiErr) != nil || apiErr.Detail.Reason != "ALREADY_EXISTS" {
 			return err
 		}
 		if attempt == maxAttempts-1 {
-			return errors.New("installation name is taken after multiple attempts; choose a unique name and start manual setup with kei bot init --platform cli --name YOUR_UNIQUE_NAME")
+			return fmt.Errorf("installation name is taken after multiple attempts; run kei connect %s again with the same options to try new names", f.harnessName)
 		}
-		var random [4]byte
+		var random [2]byte
 		if _, err := rand.Read(random[:]); err != nil {
 			return fmt.Errorf("generate installation name: %w", err)
 		}
 		suffix := "-" + hex.EncodeToString(random[:])
 		name = limitConnectName(base, 128-len(suffix)) + suffix
 	}
-	panic("unreachable")
 }
 
 // Keep UTF-8 intact while respecting the server's byte limit.
