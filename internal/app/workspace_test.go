@@ -65,6 +65,20 @@ const workspaceMembersResponse = `[
 	{"workspace_id":"` + testWorkspaceID + `","user_id":"66666666-6666-6666-6666-666666666666","role":"admin","joined_at":"2026-12-11T10:00:00Z"}
 ]`
 
+// workspaceMembersOtherResponse lists only the second row, so add tests can
+// serve a members list that does not contain the user being added.
+const workspaceMembersOtherResponse = `[
+	{"workspace_id":"` + testWorkspaceID + `","user_id":"66666666-6666-6666-6666-666666666666","role":"admin","joined_at":"2026-12-11T10:00:00Z"}
+]`
+
+// requireMembersGet serves the members GET the add command makes before it
+// writes, so it can refuse to overwrite an existing member's role.
+func requireMembersGet(t *testing.T, w http.ResponseWriter, r *http.Request, body string) {
+	t.Helper()
+	requireWorkspaceMembersRoute(t, r, http.MethodGet)
+	_, _ = w.Write([]byte(body))
+}
+
 func TestWorkspacesMembersListShowsMembers(t *testing.T) {
 	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -240,6 +254,10 @@ func TestWorkspacesMembersAddWithID(t *testing.T) {
 			requireOrgWorkspacesList(t, r)
 			_, _ = w.Write([]byte(workspaceListResponse))
 		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
 			requireWorkspaceMembersRoute(t, r, http.MethodPost)
 			if got := r.URL.Query().Get("update_mask"); got != "" {
 				t.Fatalf("add sent update_mask %q", got)
@@ -269,6 +287,10 @@ func TestWorkspacesMembersAddRoleAdmin(t *testing.T) {
 			requireOrgWorkspacesList(t, r)
 			_, _ = w.Write([]byte(workspaceListResponse))
 		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
 			requireWorkspaceMembersRoute(t, r, http.MethodPost)
 			body := readBody(t, r)
 			if !strings.Contains(body, `"role":"admin"`) {
@@ -298,6 +320,10 @@ func TestWorkspacesMembersAddResolvesEmail(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
 		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
 			requireWorkspaceMembersRoute(t, r, http.MethodPost)
 			body := readBody(t, r)
 			if !strings.Contains(body, `"user_id":"55555555-5555-5555-5555-555555555555"`) {
@@ -347,6 +373,10 @@ func TestWorkspacesMembersAddRequiresYes(t *testing.T) {
 		case "/api/v1/users":
 			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
 		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
 			t.Fatalf("add sent without --yes: %s %s", r.Method, r.URL.Path)
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
@@ -385,6 +415,10 @@ func TestWorkspacesMembersAddForbidden(t *testing.T) {
 			requireOrgWorkspacesList(t, r)
 			_, _ = w.Write([]byte(workspaceListResponse))
 		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":{"code":403,"reason":"PERMISSION_DENIED","message":"user is not a member of this organization"}}`))
 		default:
@@ -407,6 +441,10 @@ func TestWorkspacesMembersAddSeatConflict(t *testing.T) {
 			requireOrgWorkspacesList(t, r)
 			_, _ = w.Write([]byte(workspaceListResponse))
 		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"error":{"code":409,"reason":"FAILED_PRECONDITION","message":"organization seat capacity exceeded"}}`))
 		default:
@@ -419,5 +457,218 @@ func TestWorkspacesMembersAddSeatConflict(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "seat capacity exceeded") {
 		t.Fatalf("409 message = %q", stderr.String())
+	}
+}
+
+// requireMembersGetForRole serves a members list containing the user being
+// added, so the role-protection tests exercise the already-a-member path.
+func requireMembersGetForRole(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	requireMembersGet(t, w, r, workspaceMembersResponse)
+}
+
+func TestWorkspacesMembersAddExistingMemberNoRoleNoWrite(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGetForRole(t, w, r)
+				return
+			}
+			t.Fatalf("add wrote without confirmation of a role change: %s %s", r.Method, r.URL.Path)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	// ada is already a member (role member); without --role nothing changes.
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "already a member") || !strings.Contains(out, "role member") {
+		t.Fatalf("already-member output = %q", out)
+	}
+}
+
+func TestWorkspacesMembersAddExistingMemberChangesRole(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGetForRole(t, w, r)
+				return
+			}
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			body := readBody(t, r)
+			if !strings.Contains(body, `"user_id":"55555555-5555-5555-5555-555555555555"`) || !strings.Contains(body, `"role":"admin"`) {
+				t.Fatalf("role change body = %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"updated"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	// ada is a member; --role admin changes her role after confirmation.
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example.com", "--role", "admin", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if out := stdout.String(); !strings.Contains(out, "Changed role of ada@example.com") || !strings.Contains(out, "from member to admin") {
+		t.Fatalf("role change output = %q", out)
+	}
+}
+
+func TestWorkspacesMembersAddExistingMemberRoleChangeRequiresYes(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGetForRole(t, w, r)
+				return
+			}
+			t.Fatalf("role change sent without --yes: %s %s", r.Method, r.URL.Path)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	// Non-terminal stdin without --yes never confirms; the prompt names the
+	// role change (ada is a member, --role admin).
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example.com", "--role", "admin"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+		t.Fatalf("exit=%d, want 2; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "from member to admin") {
+		t.Fatalf("role change prompt = %q", stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddExistingMemberSameRoleNoWrite(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGetForRole(t, w, r)
+				return
+			}
+			t.Fatalf("wrote although the role already matches: %s %s", r.Method, r.URL.Path)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	// ada already has the requested role; nothing is written.
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--role", "member", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if out := stdout.String(); !strings.Contains(out, "already has role member") {
+		t.Fatalf("same-role output = %q", out)
+	}
+}
+
+func TestWorkspacesMembersAddEmailPartialDoesNotMatch(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			t.Fatalf("wrote for a partial email match: %s %s", r.Method, r.URL.Path)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	// "ada@example" is not an address in the list; only an exact match
+	// (case-insensitive) resolves.
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "no user with email") {
+		t.Fatalf("partial email error = %q", stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddEmailFoundOnSecondPage(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			if r.URL.Query().Get("page_token") == "p2" {
+				_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/66666666-6666-6666-6666-666666666666","email":"bob@example.com"}],"next_page_token":"p2"}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			if r.Method == http.MethodGet {
+				requireMembersGet(t, w, r, workspaceMembersOtherResponse)
+				return
+			}
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			body := readBody(t, r)
+			if !strings.Contains(body, `"user_id":"55555555-5555-5555-5555-555555555555"`) {
+				t.Fatalf("add body = %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"added"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	// The resolver follows next_page_token: ada is on page 2.
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example.com", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Added") {
+		t.Fatalf("add output = %q", stdout.String())
+	}
+}
+
+func TestWorkspacesMembersAddEmailTwoMatches(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			// Two users share the address (case differs); the resolver must
+			// refuse to guess.
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"Ada@example.com"},{"name":"users/66666666-6666-6666-6666-666666666666","email":"ada@example.com"}],"next_page_token":""}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			t.Fatalf("wrote for an ambiguous email: %s %s", r.Method, r.URL.Path)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example.com", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	out := stderr.String()
+	if !strings.Contains(out, "2 users match email") {
+		t.Fatalf("ambiguous email error = %q", out)
+	}
+	if !strings.Contains(out, "55555555-5555-5555-5555-555555555555") || !strings.Contains(out, "66666666-6666-6666-6666-666666666666") {
+		t.Fatalf("ambiguous email error = %q, want both user IDs", out)
 	}
 }

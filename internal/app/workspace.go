@@ -273,6 +273,33 @@ func resolveWorkspaceArg(session *apiSession, value string) (workspaceInfo, erro
 	return resolveWorkspaceRow(context.Background(), session.client, session.baseURL, session.token, value)
 }
 
+// workspaceMembersPath is the org-scoped members route for a workspace.
+func workspaceMembersPath(session *apiSession, workspaceID string) string {
+	return "/api/v1/organizations/" + url.PathEscape(session.orgID) + "/workspaces/" + url.PathEscape(workspaceID) + "/members"
+}
+
+// resolveWorkspacePositional is the shared preamble of the workspaces
+// commands that take a WORKSPACE positional: it rejects a blank value before
+// any request leaves the CLI, opens the API session and resolves the
+// positional (a name or an ID) against the CLI token's organization. It
+// returns the exit code; nonzero means the caller should return it as-is.
+func resolveWorkspacePositional(pos []string, index int, verb string, stderr io.Writer, client *http.Client, store credentialStore) (workspaceInfo, *apiSession, int) {
+	if strings.TrimSpace(pos[index]) == "" {
+		fmt.Fprintf(stderr, "%s requires a non-blank workspace name or ID\n", verb)
+		return workspaceInfo{}, nil, 2
+	}
+	session, ok := openAPISession(verb, stderr, client, store)
+	if !ok {
+		return workspaceInfo{}, nil, 1
+	}
+	ws, err := resolveWorkspaceArg(session, pos[index])
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", verb, err)
+		return workspaceInfo{}, nil, 1
+	}
+	return ws, session, 0
+}
+
 // runWorkspaceMembersList lists a workspace's members. WORKSPACE is a name
 // or an ID, resolved against the CLI token's organization.
 func runWorkspaceMembersList(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
@@ -287,22 +314,11 @@ func runWorkspaceMembersList(args []string, stdout, stderr io.Writer, client *ht
 		fmt.Fprintln(stderr, "workspaces members list requires a workspace name or ID")
 		return 2
 	}
-	// A blank argument would resolve to nothing useful; refuse it before any
-	// request leaves the CLI.
-	if strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(stderr, "workspaces members list requires a non-blank workspace name or ID")
-		return 2
+	ws, session, rc := resolveWorkspacePositional(pos, 0, "workspaces members list", stderr, client, store)
+	if rc != 0 {
+		return rc
 	}
-	session, ok := openAPISession("workspaces members list", stderr, client, store)
-	if !ok {
-		return 1
-	}
-	ws, err := resolveWorkspaceArg(session, pos[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "workspaces members list: %v\n", err)
-		return 1
-	}
-	_, payload, err := session.do(http.MethodGet, "/api/v1/organizations/"+url.PathEscape(session.orgID)+"/workspaces/"+url.PathEscape(ws.ID)+"/members", nil, nil)
+	_, payload, err := session.do(http.MethodGet, workspaceMembersPath(session, ws.ID), nil, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces members list: %v\n", err)
 		return 1
@@ -335,12 +351,19 @@ func runWorkspaceMembersList(args []string, stdout, stderr io.Writer, client *ht
 	return 0
 }
 
-// runWorkspaceMembersAdd adds a user to a workspace. USER is a user ID, or
-// an email resolved through the users list. The workspace role defaults to
-// member; the catalog enforces org membership and seat capacity.
+// runWorkspaceMembersAdd adds a user to a workspace, or changes an existing
+// member's role when --role is passed. USER is a user ID, or an email
+// resolved through the users list. The role defaults to member; the catalog
+// enforces org membership and seat capacity.
+//
+// The members list is read before any write: the catalog's add is
+// INSERT ... ON CONFLICT DO UPDATE, so posting an existing member would
+// silently overwrite their role. An existing member is therefore left as-is
+// unless --role is given explicitly, and a role change says from which role
+// to which in its prompt and result.
 func runWorkspaceMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("workspaces", "members add", "Add a user to a workspace", stdout, stderr).WithArgs("WORKSPACE USER")
-	role := lc.fs.String("role", "member", "workspace role: member or admin")
+	role := lc.fs.String("role", "", "workspace role: member or admin (default member; without --role an existing member is left as-is)")
 	yes := yesFlag(lc.fs)
 	if helpRequested(args) {
 		lc.printUsage(lc.stdout)
@@ -351,79 +374,95 @@ func runWorkspaceMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Re
 		fmt.Fprintln(stderr, "workspaces members add requires a workspace name or ID and a user ID or email")
 		return 2
 	}
-	if strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(stderr, "workspaces members add requires a non-blank workspace name or ID")
-		return 2
-	}
 	if strings.TrimSpace(pos[1]) == "" {
 		fmt.Fprintln(stderr, "workspaces members add requires a non-blank user ID or email")
 		return 2
 	}
-	if *role != "member" && *role != "admin" {
+	roleExplicit := *role != ""
+	if roleExplicit && *role != "member" && *role != "admin" {
 		fmt.Fprintln(stderr, "workspaces members add: --role must be member or admin")
 		return 2
 	}
-	session, ok := openAPISession("workspaces members add", stderr, client, store)
-	if !ok {
-		return 1
+	effectiveRole := *role
+	if !roleExplicit {
+		effectiveRole = "member"
 	}
-	ws, err := resolveWorkspaceArg(session, pos[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
-		return 1
+	ws, session, rc := resolveWorkspacePositional(pos, 0, "workspaces members add", stderr, client, store)
+	if rc != 0 {
+		return rc
 	}
 	userID, err := resolveMemberUser(session, pos[1])
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
 		return 1
 	}
-	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Add %s to workspace %s (%s) with role %s? Pass --yes to confirm without prompting.", pos[1], ws.Name, ws.ID, *role)) {
-		return 2
-	}
-	if _, _, err := session.do(http.MethodPost, "/api/v1/organizations/"+url.PathEscape(session.orgID)+"/workspaces/"+url.PathEscape(ws.ID)+"/members", nil, map[string]string{"user_id": userID, "role": *role}); err != nil {
+	// Read the members list first so an existing member is never overwritten
+	// by accident (see the doc comment above).
+	_, payload, err := session.do(http.MethodGet, workspaceMembersPath(session, ws.ID), nil, nil)
+	if err != nil {
 		fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Added %s to workspace %s (role %s).\n", pos[1], ws.Name, *role)
+	var members []workspaceMemberView
+	if err := json.Unmarshal(payload, &members); err != nil {
+		fmt.Fprintf(stderr, "workspaces members add: decode response: %v\n", err)
+		return 1
+	}
+	var existing *workspaceMemberView
+	for i := range members {
+		if members[i].UserID == userID {
+			existing = &members[i]
+			break
+		}
+	}
+	if existing != nil {
+		if !roleExplicit {
+			fmt.Fprintf(stdout, "%s is already a member of workspace %s (role %s); nothing to change.\n", pos[1], ws.Name, existing.Role)
+			return 0
+		}
+		if existing.Role == *role {
+			fmt.Fprintf(stdout, "%s already has role %s in workspace %s; nothing to change.\n", pos[1], *role, ws.Name)
+			return 0
+		}
+		if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Change role of %s in workspace %s (%s) from %s to %s? Pass --yes to confirm without prompting.", pos[1], ws.Name, ws.ID, existing.Role, *role)) {
+			return 2
+		}
+		if _, _, err := session.do(http.MethodPost, workspaceMembersPath(session, ws.ID), nil, map[string]string{"user_id": userID, "role": *role}); err != nil {
+			fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Changed role of %s in workspace %s from %s to %s.\n", pos[1], ws.Name, existing.Role, *role)
+		return 0
+	}
+	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Add %s to workspace %s (%s) with role %s? Pass --yes to confirm without prompting.", pos[1], ws.Name, ws.ID, effectiveRole)) {
+		return 2
+	}
+	if _, _, err := session.do(http.MethodPost, workspaceMembersPath(session, ws.ID), nil, map[string]string{"user_id": userID, "role": effectiveRole}); err != nil {
+		fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Added %s to workspace %s (role %s).\n", pos[1], ws.Name, effectiveRole)
 	return 0
 }
 
 // resolveMemberUser resolves the USER argument of members add: a user ID is
 // sent as-is; anything else is an email matched case-insensitively against
-// the users list (paginated). An email matching no user or several users is
+// the users list (every page). An email matching no user or several users is
 // an error, so the CLI never guesses.
 func resolveMemberUser(session *apiSession, user string) (string, error) {
 	if _, err := uuid.Parse(user); err == nil {
 		return user, nil
 	}
 	email := strings.TrimSpace(user)
+	all, err := listAllUsers(session, 200)
+	if err != nil {
+		return "", fmt.Errorf("resolve user %q: %v", email, err)
+	}
 	var matches []string
-	pageToken := ""
-	for {
-		query := url.Values{"page_size": {"200"}}
-		if pageToken != "" {
-			query.Set("page_token", pageToken)
+	for _, u := range all {
+		if strings.EqualFold(u.Email, email) {
+			matches = append(matches, u.userID())
 		}
-		_, payload, err := session.do(http.MethodGet, "/api/v1/users", query, nil)
-		if err != nil {
-			return "", fmt.Errorf("resolve user %q: %v", email, err)
-		}
-		var page struct {
-			Users         []identityUser `json:"users"`
-			NextPageToken string         `json:"next_page_token"`
-		}
-		if err := json.Unmarshal(payload, &page); err != nil {
-			return "", fmt.Errorf("resolve user %q: decode response: %v", email, err)
-		}
-		for _, u := range page.Users {
-			if strings.EqualFold(u.Email, email) {
-				matches = append(matches, u.userID())
-			}
-		}
-		if page.NextPageToken == "" {
-			break
-		}
-		pageToken = page.NextPageToken
 	}
 	switch {
 	case len(matches) == 0:
