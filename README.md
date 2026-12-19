@@ -376,6 +376,16 @@ kei workspaces list
 kei workspaces list --json
 ```
 
+Show one workspace, rename it, or set the current workspace by name or ID.
+`kei workspaces use` still saves the workspace's name, so `--workspace`-less
+commands keep resolving it:
+
+```sh
+kei workspaces get e2e --json
+kei workspaces use e2e
+kei workspaces use 55555555-5555-5555-5555-555555555555
+```
+
 Create a workspace (organization admins). The server records you as its
 creator and grants you initial membership:
 
@@ -396,8 +406,18 @@ kei workspaces members add e2e ada@example.com
 kei workspaces members add e2e 55555555-5555-5555-5555-555555555555 --role admin --yes
 ```
 
+Rename a workspace. WORKSPACE is a name or an ID; the catalog route only
+updates the name, and a saved current-workspace entry naming the old name is
+refreshed:
+
+```sh
+kei workspaces update e2e --name e2e-renamed
+```
+
 The catalog has no route to remove a workspace member, so there is no
-`kei workspaces members remove`.
+`kei workspaces members remove`. There is no `kei workspaces delete` either:
+the server leaves agents, groups and policies behind when a workspace is
+deleted, so the command waits for that to be fixed.
 
 Create a group in one workspace. `--workspace` is required, so a group never
 lands in the default workspace by omission:

@@ -28,13 +28,15 @@ var workspaceGroup = commandGroup{
 		{name: "list", summary: "List workspaces"},
 		{name: "use", summary: "Set the current workspace"},
 		{name: "current", summary: "Show the current workspace"},
+		{name: "get", summary: "Show a workspace"},
+		{name: "update", summary: "Rename a workspace"},
 		{name: "create", summary: "Create a new workspace"},
 		{name: "members", summary: "List or add workspace members"},
 	},
 }
 
 // usageWorkspaces is the kei help entry for kei workspaces.
-var usageWorkspaces = registerUsage(usageAreaWorkspaces, 10, "kei workspaces list [--json] | create --name NAME [--json] [--yes]", "list or create workspaces")
+var usageWorkspaces = registerUsage(usageAreaWorkspaces, 10, "kei workspaces list [--json] | get WORKSPACE [--json] | create --name NAME [--json] [--yes] | update WORKSPACE --name NAME [--json]", "list, show, rename or create workspaces")
 
 // usageWorkspacesMembers is the kei help entry for kei workspaces members.
 var usageWorkspacesMembers = registerUsage(usageAreaWorkspaces, 15, "kei workspaces members list WORKSPACE [--json] | add WORKSPACE USER [--role member] [--yes]", "list a workspace's members or add one")
@@ -53,6 +55,10 @@ func runWorkspaceCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 		return runWorkspaceCurrentCommand(rest, stdout, stderr)
 	case "create":
 		return runWorkspaceCreateCommand(rest, stdout, stderr, stdin, client, store)
+	case "get":
+		return runWorkspaceGetCommand(rest, stdout, stderr, client, store)
+	case "update":
+		return runWorkspaceUpdateCommand(rest, stdout, stderr, client, store)
 	case "members":
 		return runWorkspaceMembersCommand(rest, stdout, stderr, stdin, client, store)
 	default:
@@ -63,16 +69,20 @@ func runWorkspaceCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 // runWorkspaceUseCommand saves the named workspace as the current one for the
 // login on this host, so later commands can omit --workspace.
 func runWorkspaceUseCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("workspaces", "use", "Set the current workspace", stdout, stderr).WithArgs("NAME")
+	lc := newCommandFlags("workspaces", "use", "Set the current workspace", stdout, stderr).WithArgs("NAME_OR_ID")
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
 	}
 	if lc.fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "workspaces use requires one workspace NAME")
+		fmt.Fprintln(stderr, "workspaces use requires one workspace name or ID")
 		return 2
 	}
 	name := lc.fs.Arg(0)
+	if strings.TrimSpace(name) == "" {
+		fmt.Fprintln(stderr, "workspaces use requires a non-blank workspace name or ID")
+		return 2
+	}
 
 	baseURL, err := normalizedKeiWebURL(keiWebURL())
 	if err != nil {
@@ -84,7 +94,10 @@ func runWorkspaceUseCommand(args []string, stdout, stderr io.Writer, client *htt
 		fmt.Fprintln(stderr, "workspaces use: not logged in; run kei login first")
 		return 1
 	}
-	workspace, err := resolveWorkspaceByName(context.Background(), client, baseURL, cliToken, name)
+	// A workspace ID is accepted too; the saved current workspace is still
+	// the NAME, because every fallback consumer resolves saved values as
+	// names.
+	workspace, err := resolveWorkspaceRow(context.Background(), client, baseURL, cliToken, name)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces use: %v\n", err)
 		return 1
@@ -298,6 +311,106 @@ func resolveWorkspacePositional(pos []string, index int, verb string, stderr io.
 		return workspaceInfo{}, nil, 1
 	}
 	return ws, session, 0
+}
+
+// workspaceDetailView is the kei workspaces get view: the resolved
+// workspace's own identity. The billing view (plan, seats, billing email,
+// Stripe customer id, subscription status) is the ORGANIZATION's billing
+// profile served by GET /api/v1/workspaces/{org}, not workspace data, and
+// stays out of the CLI for now.
+type workspaceDetailView struct {
+	ID        string `json:"id"`
+	OrgID     string `json:"org_id"`
+	Name      string `json:"name"`
+	IsDefault bool   `json:"is_default"`
+}
+
+// runWorkspaceGetCommand shows one workspace. WORKSPACE is a name or an ID,
+// resolved against the CLI token's organization; the view is the resolved
+// row alone.
+func runWorkspaceGetCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
+	lc := newCommandFlags("workspaces", "get", "Show a workspace", stdout, stderr).WithArgs("WORKSPACE")
+	jsonOutput := jsonFlag(lc.fs)
+	if helpRequested(args) {
+		lc.printUsage(lc.stdout)
+		return 0
+	}
+	pos, err := parsePositionals(lc.fs, args, 1)
+	if err != nil {
+		fmt.Fprintln(stderr, "workspaces get requires a workspace name or ID")
+		return 2
+	}
+	ws, session, code := resolveWorkspacePositional(pos, 0, "workspaces get", stderr, client, store)
+	if code != 0 {
+		return code
+	}
+	detail := workspaceDetailView{ID: ws.ID, OrgID: session.orgID, Name: ws.Name, IsDefault: ws.IsDefault}
+	if *jsonOutput {
+		if err := json.NewEncoder(stdout).Encode(detail); err != nil {
+			fmt.Fprintf(stderr, "workspaces get: encode output: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	fmt.Fprintf(stdout, "ID:        %s\n", detail.ID)
+	fmt.Fprintf(stdout, "Name:      %s\n", detail.Name)
+	fmt.Fprintf(stdout, "Default:   %t\n", detail.IsDefault)
+	fmt.Fprintf(stdout, "Org ID:    %s\n", detail.OrgID)
+	return 0
+}
+
+// runWorkspaceUpdateCommand renames a workspace via PATCH
+// /api/v1/organizations/{org}/workspaces/{ws}?update_mask=name. Only the
+// name is updatable through this route.
+func runWorkspaceUpdateCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
+	lc := newCommandFlags("workspaces", "update", "Rename a workspace", stdout, stderr).WithArgs("WORKSPACE")
+	name := lc.fs.String("name", "", "new workspace name (required)")
+	jsonOutput := jsonFlag(lc.fs)
+	if helpRequested(args) {
+		lc.printUsage(lc.stdout)
+		return 0
+	}
+	pos, err := parsePositionals(lc.fs, args, 1)
+	if err != nil {
+		fmt.Fprintln(stderr, "workspaces update requires a workspace name or ID")
+		return 2
+	}
+	if !requireFlags(lc.fs, stderr, "name") {
+		return 2
+	}
+	if strings.TrimSpace(*name) == "" {
+		fmt.Fprintln(stderr, "workspaces update: --name must not be blank")
+		return 2
+	}
+	ws, session, code := resolveWorkspacePositional(pos, 0, "workspaces update", stderr, client, store)
+	if code != 0 {
+		return code
+	}
+	_, payload, err := session.do(http.MethodPatch, "/api/v1/organizations/"+url.PathEscape(session.orgID)+"/workspaces/"+url.PathEscape(ws.ID),
+		url.Values{"update_mask": {"name"}}, map[string]string{"name": *name})
+	if err != nil {
+		fmt.Fprintf(stderr, "workspaces update: %v\n", err)
+		return 1
+	}
+	var renamed workspaceInfo
+	if err := json.Unmarshal(payload, &renamed); err != nil || renamed.ID == "" {
+		fmt.Fprintln(stderr, "workspaces update: decode response: missing workspace id")
+		return 1
+	}
+	// A saved current-workspace entry naming this workspace would now be
+	// stale; refresh it before any output so --json refreshes it too.
+	if saved, err := loadCurrentWorkspace(session.baseURL); err == nil && saved == ws.Name {
+		if err := saveCurrentWorkspace(session.baseURL, renamed.Name); err != nil {
+			fmt.Fprintf(stderr, "workspaces update: refresh saved current workspace: %v\n", err)
+			return 1
+		}
+	}
+	if *jsonOutput {
+		_, _ = stdout.Write(payload)
+		return 0
+	}
+	fmt.Fprintf(stdout, "Renamed workspace %s (ID: %s) to %s.\n", ws.Name, ws.ID, renamed.Name)
+	return 0
 }
 
 // runWorkspaceMembersList lists a workspace's members. WORKSPACE is a name

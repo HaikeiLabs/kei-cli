@@ -69,7 +69,7 @@ func TestLeafCommandsHelp(t *testing.T) {
 			command:  "workspaces",
 			args:     []string{"use", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei workspaces use NAME [flags]",
+			wantOut:  "Usage: kei workspaces use NAME_OR_ID [flags]",
 			wantErr:  "",
 		},
 		{
@@ -77,7 +77,7 @@ func TestLeafCommandsHelp(t *testing.T) {
 			args:     []string{"use", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei workspaces use NAME [flags]",
+			wantErr:  "Usage: kei workspaces use NAME_OR_ID [flags]",
 		},
 		// workspaces use has no required flags; skip (c).
 
