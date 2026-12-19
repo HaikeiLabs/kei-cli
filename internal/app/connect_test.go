@@ -509,7 +509,7 @@ func TestConnectCredentialFailureIdentifiesInstallation(t *testing.T) {
 	steps.issueCredential = func(*connectFlow) error { return fmt.Errorf("credential failed") }
 	var stdout, stderr bytes.Buffer
 	code := runConnectCommand([]string{"codex", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, steps)
-	if code != 1 || !strings.Contains(stderr.String(), "kei bot delete 11111111-1111-1111-1111-111111111111") {
+	if code != 1 || !strings.HasSuffix(stderr.String(), "kei bot delete 11111111-1111-1111-1111-111111111111\n") {
 		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
 }

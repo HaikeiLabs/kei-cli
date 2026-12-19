@@ -183,7 +183,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		}
 		if err := steps.issueCredential(flow); err != nil {
 			fmt.Fprintf(stderr, "connect: credential: %v\n", err)
-			fmt.Fprintf(stderr, "Installation %s was created; inspect it with kei bot list. If it is not needed, remove it with kei bot delete %s.\n", flow.installationID, flow.installationID)
+			fmt.Fprintf(stderr, "Installation %s was created; inspect it with kei bot list. If it is not needed, remove it with kei bot delete %s\n", flow.installationID, flow.installationID)
 			return 1
 		}
 		if err := steps.setup(flow); err != nil {
