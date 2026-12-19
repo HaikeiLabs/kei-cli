@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/HaikeiLabs/kei-cli/internal/harness"
 )
@@ -20,6 +24,7 @@ type connectFlow struct {
 	stdout          io.Writer
 	stderr          io.Writer
 	kind            string
+	harnessName     string
 	addHarness      bool
 	workspaceID     string
 	installationID  string
@@ -159,6 +164,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		stdout:          stdout,
 		stderr:          stderr,
 		kind:            kind,
+		harnessName:     harnessName,
 		addHarness:      addHarness,
 		workspaceID:     workspaceID,
 		configPath:      configPath,
@@ -177,6 +183,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		}
 		if err := steps.issueCredential(flow); err != nil {
 			fmt.Fprintf(stderr, "connect: credential: %v\n", err)
+			fmt.Fprintf(stderr, "Installation %s was created; inspect it with kei bot list. If it is not needed, remove it with kei bot delete %s\n", flow.installationID, flow.installationID)
 			return 1
 		}
 		if err := steps.setup(flow); err != nil {
@@ -267,12 +274,45 @@ func connectWorkspaceName(workspaces []workspaceInfo, id string) string {
 // --- the real steps: each calls the existing command's code path ---
 
 func connectInitInstallation(f *connectFlow) error {
-	installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", connectInstallationName(), f.workspaceID, io.Discard, f.client, f.store)
-	if err != nil {
-		return err
+	const maxAttempts = 5
+	base := connectInstallationName()
+	name := limitConnectName(base, 128)
+	for attempt := 0; ; attempt++ {
+		installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", name, f.workspaceID, io.Discard, f.client, f.store)
+		if err == nil {
+			f.installationID = installation.ID
+			if name != base {
+				fmt.Fprintf(f.stdout, "Installation name: %s\n", name)
+			}
+			return nil
+		}
+		var status *httpStatusError
+		var apiErr aipError
+		if !errors.As(err, &status) || status.StatusCode != http.StatusConflict || json.Unmarshal(status.body, &apiErr) != nil || apiErr.Detail.Reason != "ALREADY_EXISTS" {
+			return err
+		}
+		if attempt == maxAttempts-1 {
+			return fmt.Errorf("installation name is taken after multiple attempts; run kei connect %s again with the same options to try new names", f.harnessName)
+		}
+		var random [2]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return fmt.Errorf("generate installation name: %w", err)
+		}
+		suffix := "-" + hex.EncodeToString(random[:])
+		name = limitConnectName(base, 128-len(suffix)) + suffix
 	}
-	f.installationID = installation.ID
-	return nil
+}
+
+// Keep UTF-8 intact while respecting the server's byte limit.
+func limitConnectName(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	name = name[:limit]
+	for !utf8.ValidString(name) {
+		name = name[:len(name)-1]
+	}
+	return name
 }
 
 func connectIssueCredential(f *connectFlow) error {

@@ -2,10 +2,12 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -407,5 +409,107 @@ func TestConnectHarnessKindCursor(t *testing.T) {
 	}
 	if _, _, ok := connectHarnessKind("cursor-code"); ok {
 		t.Fatal("cursor-code must not resolve")
+	}
+}
+
+func TestConnectInstallationNameConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		conflicts    int
+		other        bool
+		wantRequests int
+		wantError    bool
+	}{
+		{"normal", 0, false, 1, false},
+		{"first taken", 1, false, 2, false},
+		{"several taken", 3, false, 4, false},
+		{"all taken", 100, false, 5, true},
+		{"other conflict", 1, true, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var names []string
+			_, server, _ := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+				if r.Method != http.MethodPost || r.Path != "/api/v1/organizations/org-1/runtime-installations" {
+					t.Errorf("unexpected request %s %s", r.Method, r.Path)
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				name, _ := r.Body["display_name"].(string)
+				names = append(names, name)
+				if len(names) <= tc.conflicts {
+					w.WriteHeader(http.StatusConflict)
+					if tc.other {
+						_, _ = w.Write([]byte(`{"error":{"code":409,"message":"other conflict","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"FAILED_PRECONDITION"}]}}`))
+					} else {
+						_, _ = w.Write([]byte(`{"error":{"code":409,"message":"name already used","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ALREADY_EXISTS"}]}}`))
+					}
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"new-installation"}`))
+			})
+			var output bytes.Buffer
+			flow := &connectFlow{client: server.Client(), store: &memoryCredentialStore{server: server.URL, token: testCLIToken}, stdout: &output, workspaceID: testWorkspaceID, harnessName: "codex"}
+			err := connectInitInstallation(flow)
+			if (err != nil) != tc.wantError {
+				t.Errorf("error = %v, want error %v", err, tc.wantError)
+			}
+			if len(names) != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", len(names), tc.wantRequests)
+			}
+			if len(names) == 0 {
+				return
+			}
+			if names[0] != connectInstallationName() {
+				t.Errorf("first name = %q", names[0])
+			}
+			for i, name := range names {
+				if len(name) > 128 {
+					t.Errorf("name too long: %q", name)
+				}
+				if i > 0 && !regexp.MustCompile(`-[0-9a-f]{4}$`).MatchString(name) {
+					t.Errorf("invalid suffix: %q", name)
+				}
+			}
+			if err == nil && len(names) > 1 && !strings.Contains(output.String(), names[len(names)-1]) {
+				t.Errorf("output %q missing chosen name", output.String())
+			}
+			if tc.name == "all taken" && (err == nil || !strings.Contains(err.Error(), "taken") || !strings.Contains(err.Error(), "kei connect codex")) {
+				t.Errorf("missing recovery guidance: %v", err)
+			}
+		})
+	}
+}
+
+func TestLimitConnectName(t *testing.T) {
+	name := strings.Repeat("a", 126) + "é" + "x"
+	got := limitConnectName(name, 127)
+	if got != strings.Repeat("a", 126) {
+		t.Fatalf("truncated name = %q", got)
+	}
+}
+
+func TestBotInitTakenNameError(t *testing.T) {
+	_, server, _ := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":{"code":409,"message":"an installation with this name already exists","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ALREADY_EXISTS"}]}}`))
+	})
+	var stdout, stderr bytes.Buffer
+	code := runBotInitCommand([]string{"--platform", "cli", "--name", "taken"}, &stdout, &stderr, server.Client(), &memoryCredentialStore{server: server.URL, token: testCLIToken})
+	want := "bot init failed: create installation returned HTTP 409: ALREADY_EXISTS: an installation with this name already exists\n"
+	if code != 1 || stderr.String() != want {
+		t.Fatalf("exit = %d, stderr = %q, want %q", code, stderr.String(), want)
+	}
+}
+
+func TestConnectCredentialFailureIdentifiesInstallation(t *testing.T) {
+	server, store := connectConsole(t)
+	t.Setenv("HOME", t.TempDir())
+	steps := recordingConnectSteps(&[]string{})
+	steps.issueCredential = func(*connectFlow) error { return fmt.Errorf("credential failed") }
+	var stdout, stderr bytes.Buffer
+	code := runConnectCommand([]string{"codex", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, steps)
+	if code != 1 || !strings.HasSuffix(stderr.String(), "kei bot delete 11111111-1111-1111-1111-111111111111\n") {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
 	}
 }
