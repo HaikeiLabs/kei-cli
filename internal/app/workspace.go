@@ -755,6 +755,9 @@ func resolveWorkspaceRow(ctx context.Context, client *http.Client, baseURL, cliT
 	if err != nil {
 		return workspaceInfo{}, fmt.Errorf("resolve workspace: %w", err)
 	}
+	if len(workspaces) == 0 {
+		return workspaceInfo{}, fmt.Errorf("no workspaces found; use kei workspaces list to see available workspaces")
+	}
 	for _, ws := range workspaces {
 		if idErr == nil {
 			if workspaceID, err := uuid.Parse(ws.ID); err == nil && workspaceID == id {

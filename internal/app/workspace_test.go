@@ -38,6 +38,76 @@ func TestWorkspaceNameOrIDResolution(t *testing.T) {
 	}
 }
 
+func TestWorkspaceSelectionEmptyOrganization(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requireOrgWorkspacesList(t, r)
+		_, _ = io.WriteString(w, `[]`)
+	})
+	var out, errout bytes.Buffer
+	rc := runBotCredentialCommand([]string{"--installation", testWorkspaceID, "--workspace", "prod"}, &out, &errout, server.Client(), store)
+	if rc != 1 || !strings.Contains(errout.String(), "no workspaces found; use kei workspaces list") {
+		t.Fatalf("exit = %d, stderr = %q", rc, errout.String())
+	}
+}
+
+func TestBotCredentialUnknownLegacyWorkspaceID(t *testing.T) {
+	const missing = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	credentialRequests := 0
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":issueCredential") {
+			credentialRequests++
+			http.Error(w, "unexpected credential request", http.StatusInternalServerError)
+			return
+		}
+		requireOrgWorkspacesList(t, r)
+		_, _ = io.WriteString(w, workspaceListResponse)
+	})
+	t.Setenv("KEI_WORKSPACE_ID", missing)
+	var out, errout bytes.Buffer
+	rc := runBotCredentialCommand([]string{"--installation", testWorkspaceID}, &out, &errout, server.Client(), store)
+	if rc != 1 || !strings.Contains(errout.String(), "kei workspaces list") || !strings.Contains(errout.String(), "deprecated") || credentialRequests != 0 {
+		t.Fatalf("exit = %d, stderr = %q, credential requests = %d", rc, errout.String(), credentialRequests)
+	}
+}
+
+func TestBotInitWorkspaceID(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			_, _ = io.WriteString(w, workspaceListResponse)
+		case "/api/v1/organizations/org-1/runtime-installations":
+			if !strings.Contains(readBody(t, r), `"workspace_id":"`+testWorkspaceID+`"`) {
+				t.Error("installation request did not use the resolved workspace ID")
+			}
+			_, _ = io.WriteString(w, `{"id":"installation-123","platform":"cli","display_name":"test"}`)
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+		}
+	})
+	var out, errout bytes.Buffer
+	if rc := runBotInitCommand([]string{"--platform", "cli", "--name", "test", "--workspace", testWorkspaceID}, &out, &errout, server.Client(), store); rc != 0 {
+		t.Fatalf("exit = %d, stderr = %q", rc, errout.String())
+	}
+}
+
+func TestConnectWorkspaceID(t *testing.T) {
+	server, store := connectConsole(t)
+	t.Setenv("HOME", t.TempDir())
+	var order []string
+	steps := recordingConnectSteps(&order)
+	init := steps.initInstallation
+	steps.initInstallation = func(flow *connectFlow) error {
+		if flow.workspaceID != testWorkspaceID {
+			t.Errorf("workspace ID = %q", flow.workspaceID)
+		}
+		return init(flow)
+	}
+	var out, errout bytes.Buffer
+	if rc := runConnectCommand([]string{"claude-code", "--workspace", testWorkspaceID, "--yes"}, &out, &errout, strings.NewReader(""), server.Client(), store, steps); rc != 0 || len(order) == 0 {
+		t.Fatalf("exit = %d, stderr = %q, steps = %v", rc, errout.String(), order)
+	}
+}
+
 func TestWorkspaceUnknownIDAcrossCommands(t *testing.T) {
 	const missing = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {

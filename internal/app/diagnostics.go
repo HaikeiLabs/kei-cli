@@ -159,7 +159,7 @@ func runOrganizationDiagnosticsSet(args []string, stdout, stderr io.Writer, stdi
 
 func runAgentDiagnosticsSet(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("diagnostics", "agent", "Set an agent diagnostics opt-in", stdout, stderr)
-	workspace := lc.fs.String("workspace", "", "Kei workspace name")
+	workspace := lc.fs.String("workspace", "", "Kei workspace name or ID")
 	agentID := lc.fs.String("agent", "", "Kei agent ID")
 	optIn := lc.fs.Bool("opt-in", false, "set the agent's explicit diagnostics opt-in")
 	jsonOutput := jsonFlag(lc.fs)

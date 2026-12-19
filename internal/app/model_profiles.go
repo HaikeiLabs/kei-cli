@@ -338,9 +338,8 @@ type orgSession struct {
 }
 
 // openOrgSession loads the CLI token, reads its organization, and resolves
-// the selected workspace (a name, or a UUID from the deprecated
-// KEI_WORKSPACE_ID) when one is given. An empty selection stays
-// organization-level.
+// the selected workspace by name or ID when one is given. An empty selection
+// stays organization-level.
 func openOrgSession(command string, sel workspaceSelection, stderr io.Writer, client *http.Client, store credentialStore) (*orgSession, bool) {
 	baseURL, token, ok := loadCLIWebTokenAndBaseURL(store, stderr)
 	if !ok {
