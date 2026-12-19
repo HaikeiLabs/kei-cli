@@ -447,13 +447,13 @@ kei groups members add bug-reporters --agent pedro --workspace Main --yes
 kei groups members remove bug-reporters --agent pedro --workspace Main --yes
 ```
 
-Show an agent (by ID or name) with its workspace, status, connection and model profile; `--json` stdout is the API response:
+Show an agent (by ID or name) with its workspace, status, connection and model profile; `--json` stdout is the API response. Without `--workspace`, get finds the agent anywhere in the organization; with `--workspace` (name or ID), a flag naming another workspace is refused:
 
 ```sh
 kei agents get pedro --workspace Main [--json]
 ```
 
-Update an agent's name or description. The PUT replaces the whole object, so the command reads the agent first and sends every writeable field — description, connection and model profile included — back unchanged; only the flags you pass change, and an explicit `--description ""` clears the description. `--workspace` (name or ID) must name the workspace the agent is in: a mismatch is refused before anything is written, so the command never touches an agent in another workspace. `--json` stdout remains the API response:
+Update an agent's name or description. The PUT replaces the whole object, so the command reads the agent first and sends every writeable field — description, connection and model profile included — back unchanged; only the flags you pass change, and an explicit `--description ""` clears the description. With `--workspace` (name or ID), the flag must name the workspace the agent is in: a mismatch is refused before anything is written, so an explicit `--workspace` never touches an agent in another workspace. Without `--workspace`, update finds the agent anywhere in the organization, like get. `--json` stdout remains the API response:
 
 ```sh
 kei agents update pedro --name "Sales intake" --workspace Main
