@@ -618,7 +618,7 @@ func getOrganizationName(ctx context.Context, client *http.Client, baseURL, cliT
 		return "", fmt.Errorf("build organization request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+cliToken)
-	status, body, err := doRequest(client, req, 8<<10)
+	status, body, err := doRequest(client, req)
 	if err != nil {
 		return "", fmt.Errorf("get organization: %w", err)
 	}
@@ -648,7 +648,7 @@ func listWorkspaces(ctx context.Context, client *http.Client, baseURL, cliToken 
 		return nil, fmt.Errorf("build workspaces request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+cliToken)
-	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
 	if err != nil {
 		return nil, fmt.Errorf("list workspaces: %w", err)
 	}
@@ -663,8 +663,8 @@ func listWorkspaces(ctx context.Context, client *http.Client, baseURL, cliToken 
 }
 
 // workspaceSelection is the workspace a command targets and where the value
-// came from. fromIDEnv marks the deprecated KEI_WORKSPACE_ID, the only
-// selection that may carry a UUID. pickDefault is set when no flag, env var
+// came from. fromIDEnv marks the deprecated KEI_WORKSPACE_ID.
+// pickDefault is set when no flag, env var
 // or saved workspace is present — the caller should list workspaces and
 // use the default (is_default) or first accessible.
 type workspaceSelection struct {
@@ -674,7 +674,7 @@ type workspaceSelection struct {
 }
 
 // selectWorkspace applies the workspace selection precedence for a command:
-// the --workspace flag value, then the KEI_WORKSPACE name, then the
+// the --workspace flag value, then KEI_WORKSPACE, then the
 // deprecated KEI_WORKSPACE_ID, then the workspace saved with
 // kei workspaces use. When none of these are set, pickDefault is true —
 // the caller should list workspaces and use the default (or first accessible).
@@ -700,11 +700,10 @@ func selectWorkspace(flagValue, baseURL string) (workspaceSelection, error) {
 
 // deprecationNote is the one-line notice printed when a command falls back
 // to the deprecated KEI_WORKSPACE_ID.
-const deprecationNote = "KEI_WORKSPACE_ID is deprecated; set KEI_WORKSPACE to a workspace name or run kei workspaces use"
+const deprecationNote = "KEI_WORKSPACE_ID is deprecated; set KEI_WORKSPACE to a workspace name or ID, or run kei workspaces use"
 
 // resolveWorkspaceSelection resolves a selection to a workspace ID. The
-// deprecated KEI_WORKSPACE_ID still accepts UUIDs; every other selection must
-// be a name. When pickDefault is set, the default workspace (is_default) is
+// selection may be a name or ID. When pickDefault is set, the default workspace (is_default) is
 // used, or the first accessible workspace if none is marked default.
 func resolveWorkspaceSelection(ctx context.Context, client *http.Client, baseURL, cliToken string, sel workspaceSelection) (string, error) {
 	if sel.pickDefault {
@@ -718,10 +717,7 @@ func resolveWorkspaceSelection(ctx context.Context, client *http.Client, baseURL
 		}
 		return ws.ID, nil
 	}
-	if sel.fromIDEnv {
-		return resolveWorkspaceID(ctx, client, baseURL, cliToken, sel.value)
-	}
-	ws, err := resolveWorkspaceByName(ctx, client, baseURL, cliToken, sel.value)
+	ws, err := resolveWorkspaceRow(ctx, client, baseURL, cliToken, sel.value)
 	if err != nil {
 		return "", err
 	}
@@ -751,19 +747,19 @@ func resolveScopedWorkspace(ctx context.Context, client *http.Client, baseURL, c
 // workspaces list and returns the full row, so commands can name the
 // workspace in their messages. IDs match on the parsed canonical form (the
 // server accepts uppercase, undashed and {braced} UUIDs; the list stores
-// canonical ones); names match exactly and must be unique. Errors list the
-// available workspaces as "name (id)".
+// canonical ones); names match exactly and must be unique. Unknown IDs point
+// to the workspace list without distinguishing inaccessible workspaces.
 func resolveWorkspaceRow(ctx context.Context, client *http.Client, baseURL, cliToken, value string) (workspaceInfo, error) {
-	if id, err := uuid.Parse(value); err == nil {
-		value = id.String()
-	}
+	id, idErr := uuid.Parse(value)
 	workspaces, err := listWorkspaces(ctx, client, baseURL, cliToken)
 	if err != nil {
 		return workspaceInfo{}, fmt.Errorf("resolve workspace: %w", err)
 	}
 	for _, ws := range workspaces {
-		if ws.ID == value {
-			return ws, nil
+		if idErr == nil {
+			if workspaceID, err := uuid.Parse(ws.ID); err == nil && workspaceID == id {
+				return ws, nil
+			}
 		}
 	}
 	choices := make([]string, 0, len(workspaces))
@@ -782,55 +778,16 @@ func resolveWorkspaceRow(ctx context.Context, client *http.Client, baseURL, cliT
 	if match != nil {
 		return *match, nil
 	}
+	if idErr == nil {
+		return workspaceInfo{}, fmt.Errorf("workspace %q not found; use kei workspaces list to see available workspaces", value)
+	}
 	return workspaceInfo{}, fmt.Errorf("workspace %q not found; available workspaces: %s", value, strings.Join(choices, ", "))
 }
 
-func resolveWorkspaceID(ctx context.Context, client *http.Client, baseURL, cliToken, workspace string) (string, error) {
-	if _, err := uuid.Parse(workspace); err == nil {
-		return workspace, nil
-	}
-	ws, err := resolveWorkspaceByName(ctx, client, baseURL, cliToken, workspace)
-	if err != nil {
-		return "", err
-	}
-	return ws.ID, nil
-}
-
-// resolveWorkspaceByName resolves a workspace NAME against the access-aware
-// workspace list. UUID-shaped input is rejected: users select workspaces by
-// name, and the deprecated KEI_WORKSPACE_ID is the only ID path.
-func resolveWorkspaceByName(ctx context.Context, client *http.Client, baseURL, cliToken, name string) (workspaceInfo, error) {
-	if _, err := uuid.Parse(name); err == nil {
-		return workspaceInfo{}, fmt.Errorf("workspace %q looks like a UUID; use the workspace name instead (kei workspaces list)", name)
-	}
-	workspaces, err := listWorkspaces(ctx, client, baseURL, cliToken)
-	if err != nil {
-		return workspaceInfo{}, fmt.Errorf("resolve workspace: %w", err)
-	}
-
-	var matches []workspaceInfo
-	for _, w := range workspaces {
-		if w.Name == name {
-			matches = append(matches, w)
-		}
-	}
-
-	if len(matches) == 0 {
-		if len(workspaces) == 0 {
-			return workspaceInfo{}, fmt.Errorf("no workspaces found; use kei workspaces list to see available workspaces")
-		}
-		names := make([]string, len(workspaces))
-		for i, w := range workspaces {
-			names[i] = w.Name
-		}
-		return workspaceInfo{}, fmt.Errorf("workspace %q not found; available workspaces: %s", name, strings.Join(names, ", "))
-	}
-
-	if len(matches) > 1 {
-		return workspaceInfo{}, fmt.Errorf("multiple workspaces match name %q; pick a unique name", name)
-	}
-
-	return matches[0], nil
+// resolveWorkspaceByName is retained for existing command callers; all workspace
+// values use the same access-aware name-or-ID lookup.
+func resolveWorkspaceByName(ctx context.Context, client *http.Client, baseURL, cliToken, value string) (workspaceInfo, error) {
+	return resolveWorkspaceRow(ctx, client, baseURL, cliToken, value)
 }
 
 // currentWorkspacesPath is the file that stores the current workspace name
