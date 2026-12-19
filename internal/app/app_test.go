@@ -417,6 +417,10 @@ func TestBotCredentialWorkspaceFromEnv(t *testing.T) {
 	installationID := "12345678-1234-1234-1234-123456789012"
 	workspaceID := "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/organizations/org-1/workspaces" {
+			_, _ = fmt.Fprintf(w, `[{"id":%q,"name":"env"}]`, workspaceID)
+			return
+		}
 		var body runtimeCredentialRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatalf("decode body: %v", err)
@@ -1107,7 +1111,7 @@ func botCredentialServer(t *testing.T, installationID, wantWorkspaceID string, w
 	return server
 }
 
-func TestBotCredentialWorkspaceFlagUUIDRejected(t *testing.T) {
+func TestBotCredentialWorkspaceFlagUUIDAccepted(t *testing.T) {
 	installationID := "12345678-1234-1234-1234-123456789012"
 	workspaceUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	server := botCredentialServer(t, installationID, workspaceUUID, []workspaceInfo{
@@ -1115,11 +1119,8 @@ func TestBotCredentialWorkspaceFlagUUIDRejected(t *testing.T) {
 	})
 	store := &memoryCredentialStore{server: server.URL, token: workspaceTestToken()}
 	var stdout, stderr bytes.Buffer
-	if code := runBotCredentialCommand([]string{"--installation", installationID, "--workspace", workspaceUUID}, &stdout, &stderr, server.Client(), store); code != 1 {
-		t.Fatalf("credential command exit = %d, want 1, stderr = %s", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "UUID") || !strings.Contains(stderr.String(), "name") {
-		t.Fatalf("stderr should hint to use the workspace name: %q", stderr.String())
+	if code := runBotCredentialCommand([]string{"--installation", installationID, "--workspace", workspaceUUID}, &stdout, &stderr, server.Client(), store); code != 0 {
+		t.Fatalf("credential command exit = %d, want 0, stderr = %s", code, stderr.String())
 	}
 }
 
@@ -1138,6 +1139,18 @@ func TestBotCredentialWorkspaceFromEnvName(t *testing.T) {
 	}
 	if stdout.String() != "kh_live_test_token\n" {
 		t.Fatalf("credential output = %q", stdout.String())
+	}
+}
+
+func TestBotCredentialWorkspaceFromEnvID(t *testing.T) {
+	const id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const installationID = "12345678-1234-1234-1234-123456789012"
+	server := botCredentialServer(t, installationID, id, []workspaceInfo{{ID: id, Name: "prod"}})
+	t.Setenv("KEI_WORKSPACE", "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}")
+	store := &memoryCredentialStore{server: server.URL, token: workspaceTestToken()}
+	var stdout, stderr bytes.Buffer
+	if code := runBotCredentialCommand([]string{"--installation", installationID}, &stdout, &stderr, server.Client(), store); code != 0 {
+		t.Fatalf("credential command exit = %d, stderr = %s", code, stderr.String())
 	}
 }
 

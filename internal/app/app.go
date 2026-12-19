@@ -792,8 +792,7 @@ func readResponse(r io.Reader, limit int64) ([]byte, error) {
 }
 
 // doRequest performs an HTTP request with a shared response size limit.
-// The optional legacy argument keeps workspace.go compatible with concurrent work.
-func doRequest(client *http.Client, req *http.Request, _ ...int64) (int, []byte, error) {
+func doRequest(client *http.Client, req *http.Request) (int, []byte, error) {
 	return doRequestWithLimit(client, req, 4<<20)
 }
 
