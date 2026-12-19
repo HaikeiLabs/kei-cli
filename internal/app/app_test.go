@@ -1123,24 +1123,6 @@ func TestBotCredentialWorkspaceFlagUUIDRejected(t *testing.T) {
 	}
 }
 
-// TestWorkspacesUseAcceptsID covers kei workspaces use accepting a workspace
-// ID: resolution now matches IDs as well as names, and the saved current
-// workspace is still the NAME (the fallback chain resolves saved values as
-// names). See workspace_details_test.go for the fixture-based version.
-func TestWorkspacesUseAcceptsIDLegacyFixture(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	server, store := workspaceListServer(t, []workspaceInfo{
-		{ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", Name: "prod"},
-	})
-	var stdout, stderr bytes.Buffer
-	if code := runWorkspaceCommand([]string{"use", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
-		t.Fatalf("use exit = %d, want 0, stderr = %s", code, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "prod") {
-		t.Fatalf("use output should show the workspace name: %q", stdout.String())
-	}
-}
-
 func TestBotCredentialWorkspaceFromEnvName(t *testing.T) {
 	installationID := "12345678-1234-1234-1234-123456789012"
 	workspaceUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"

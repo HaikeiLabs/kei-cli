@@ -31,13 +31,12 @@ var workspaceGroup = commandGroup{
 		{name: "get", summary: "Show a workspace"},
 		{name: "update", summary: "Rename a workspace"},
 		{name: "create", summary: "Create a new workspace"},
-		{name: "delete", summary: "Delete a workspace"},
 		{name: "members", summary: "List or add workspace members"},
 	},
 }
 
 // usageWorkspaces is the kei help entry for kei workspaces.
-var usageWorkspaces = registerUsage(usageAreaWorkspaces, 10, "kei workspaces list [--json] | get WORKSPACE [--json] | create --name NAME [--json] [--yes] | update WORKSPACE --name NAME [--json] | delete WORKSPACE [--yes] [--json]", "list, show, rename, create or delete workspaces")
+var usageWorkspaces = registerUsage(usageAreaWorkspaces, 10, "kei workspaces list [--json] | get WORKSPACE [--json] | create --name NAME [--json] [--yes] | update WORKSPACE --name NAME [--json]", "list, show, rename or create workspaces")
 
 // usageWorkspacesMembers is the kei help entry for kei workspaces members.
 var usageWorkspacesMembers = registerUsage(usageAreaWorkspaces, 15, "kei workspaces members list WORKSPACE [--json] | add WORKSPACE USER [--role member] [--yes]", "list a workspace's members or add one")
@@ -60,8 +59,6 @@ func runWorkspaceCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 		return runWorkspaceGetCommand(rest, stdout, stderr, client, store)
 	case "update":
 		return runWorkspaceUpdateCommand(rest, stdout, stderr, client, store)
-	case "delete":
-		return runWorkspaceDeleteCommand(rest, stdout, stderr, stdin, client, store)
 	case "members":
 		return runWorkspaceMembersCommand(rest, stdout, stderr, stdin, client, store)
 	default:
@@ -316,27 +313,21 @@ func resolveWorkspacePositional(pos []string, index int, verb string, stderr io.
 	return ws, session, 0
 }
 
-// workspaceDetailView is the merged kei workspaces get view. The identity
-// fields come from the resolved workspace row (the org workspaces list); the
-// plan and billing fields come from the billing GET /api/v1/workspaces/{org}
-// route, whose {id} is the ORGANIZATION id (the workspace's org is the CLI
-// token's org). Timestamps are deliberately omitted: the two sources would
-// show different pairs.
+// workspaceDetailView is the kei workspaces get view: the resolved
+// workspace's own identity. The billing view (plan, seats, billing email,
+// Stripe customer id, subscription status) is the ORGANIZATION's billing
+// profile served by GET /api/v1/workspaces/{org}, not workspace data, and
+// stays out of the CLI for now.
 type workspaceDetailView struct {
-	ID                 string `json:"id"`
-	OrgID              string `json:"org_id"`
-	Name               string `json:"name"`
-	IsDefault          bool   `json:"is_default"`
-	Plan               string `json:"plan,omitempty"`
-	Seats              int    `json:"seats,omitempty"`
-	BillingEmail       string `json:"billing_email,omitempty"`
-	StripeCustomerID   string `json:"stripe_customer_id,omitempty"`
-	SubscriptionStatus string `json:"subscription_status,omitempty"`
+	ID        string `json:"id"`
+	OrgID     string `json:"org_id"`
+	Name      string `json:"name"`
+	IsDefault bool   `json:"is_default"`
 }
 
 // runWorkspaceGetCommand shows one workspace. WORKSPACE is a name or an ID,
-// resolved against the CLI token's organization; the plan and billing fields
-// come from the organization's billing profile.
+// resolved against the CLI token's organization; the view is the resolved
+// row alone.
 func runWorkspaceGetCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("workspaces", "get", "Show a workspace", stdout, stderr).WithArgs("WORKSPACE")
 	jsonOutput := jsonFlag(lc.fs)
@@ -349,50 +340,11 @@ func runWorkspaceGetCommand(args []string, stdout, stderr io.Writer, client *htt
 		fmt.Fprintln(stderr, "workspaces get requires a workspace name or ID")
 		return 2
 	}
-	if strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(stderr, "workspaces get requires a non-blank workspace name or ID")
-		return 2
+	ws, session, code := resolveWorkspacePositional(pos, 0, "workspaces get", stderr, client, store)
+	if code != 0 {
+		return code
 	}
-	session, ok := openAPISession("workspaces get", stderr, client, store)
-	if !ok {
-		return 1
-	}
-	ws, err := resolveWorkspaceArg(session, pos[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "workspaces get: %v\n", err)
-		return 1
-	}
-	// The billing Get route treats {id} as an organization id; the console's
-	// proxy only passes the session org id on it. The workspace's org is the
-	// CLI token's org, so the CLI sends the org id and labels the merged
-	// view with the resolved workspace's own name and ID.
-	_, payload, err := session.do(http.MethodGet, "/api/v1/workspaces/"+url.PathEscape(session.orgID), nil, nil)
-	if err != nil {
-		fmt.Fprintf(stderr, "workspaces get: %v\n", err)
-		return 1
-	}
-	var billing struct {
-		Plan               string `json:"plan"`
-		Seats              int    `json:"seats"`
-		BillingEmail       string `json:"billing_email"`
-		StripeCustomerID   string `json:"stripe_customer_id"`
-		SubscriptionStatus string `json:"subscription_status"`
-	}
-	if err := json.Unmarshal(payload, &billing); err != nil {
-		fmt.Fprintf(stderr, "workspaces get: decode response: %v\n", err)
-		return 1
-	}
-	detail := workspaceDetailView{
-		ID:                 ws.ID,
-		OrgID:              session.orgID,
-		Name:               ws.Name,
-		IsDefault:          ws.IsDefault,
-		Plan:               billing.Plan,
-		Seats:              billing.Seats,
-		BillingEmail:       billing.BillingEmail,
-		StripeCustomerID:   billing.StripeCustomerID,
-		SubscriptionStatus: billing.SubscriptionStatus,
-	}
+	detail := workspaceDetailView{ID: ws.ID, OrgID: session.orgID, Name: ws.Name, IsDefault: ws.IsDefault}
 	if *jsonOutput {
 		if err := json.NewEncoder(stdout).Encode(detail); err != nil {
 			fmt.Fprintf(stderr, "workspaces get: encode output: %v\n", err)
@@ -404,10 +356,6 @@ func runWorkspaceGetCommand(args []string, stdout, stderr io.Writer, client *htt
 	fmt.Fprintf(stdout, "Name:      %s\n", detail.Name)
 	fmt.Fprintf(stdout, "Default:   %t\n", detail.IsDefault)
 	fmt.Fprintf(stdout, "Org ID:    %s\n", detail.OrgID)
-	fmt.Fprintf(stdout, "Plan:      %s\n", detail.Plan)
-	fmt.Fprintf(stdout, "Seats:     %d\n", detail.Seats)
-	fmt.Fprintf(stdout, "Billing email: %s\n", detail.BillingEmail)
-	fmt.Fprintf(stdout, "Subscription: %s\n", detail.SubscriptionStatus)
 	return 0
 }
 
@@ -427,10 +375,6 @@ func runWorkspaceUpdateCommand(args []string, stdout, stderr io.Writer, client *
 		fmt.Fprintln(stderr, "workspaces update requires a workspace name or ID")
 		return 2
 	}
-	if strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(stderr, "workspaces update requires a non-blank workspace name or ID")
-		return 2
-	}
 	if !requireFlags(lc.fs, stderr, "name") {
 		return 2
 	}
@@ -438,14 +382,9 @@ func runWorkspaceUpdateCommand(args []string, stdout, stderr io.Writer, client *
 		fmt.Fprintln(stderr, "workspaces update: --name must not be blank")
 		return 2
 	}
-	session, ok := openAPISession("workspaces update", stderr, client, store)
-	if !ok {
-		return 1
-	}
-	ws, err := resolveWorkspaceArg(session, pos[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "workspaces update: %v\n", err)
-		return 1
+	ws, session, code := resolveWorkspacePositional(pos, 0, "workspaces update", stderr, client, store)
+	if code != 0 {
+		return code
 	}
 	_, payload, err := session.do(http.MethodPatch, "/api/v1/organizations/"+url.PathEscape(session.orgID)+"/workspaces/"+url.PathEscape(ws.ID),
 		url.Values{"update_mask": {"name"}}, map[string]string{"name": *name})
@@ -458,71 +397,19 @@ func runWorkspaceUpdateCommand(args []string, stdout, stderr io.Writer, client *
 		fmt.Fprintln(stderr, "workspaces update: decode response: missing workspace id")
 		return 1
 	}
-	if *jsonOutput {
-		_, _ = stdout.Write(payload)
-		return 0
-	}
-	fmt.Fprintf(stdout, "Renamed workspace %s (ID: %s) to %s.\n", ws.Name, ws.ID, renamed.Name)
 	// A saved current-workspace entry naming this workspace would now be
-	// stale; refresh it.
+	// stale; refresh it before any output so --json refreshes it too.
 	if saved, err := loadCurrentWorkspace(session.baseURL); err == nil && saved == ws.Name {
 		if err := saveCurrentWorkspace(session.baseURL, renamed.Name); err != nil {
 			fmt.Fprintf(stderr, "workspaces update: refresh saved current workspace: %v\n", err)
 			return 1
 		}
 	}
-	return 0
-}
-
-// runWorkspaceDeleteCommand deletes a workspace via DELETE
-// /api/v1/organizations/{org}/workspaces/{ws}. The server refuses the
-// organization default workspace. Nearly every workspace-scoped table
-// cascades, so the confirmation names what is deleted with it.
-func runWorkspaceDeleteCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("workspaces", "delete", "Delete a workspace", stdout, stderr).WithArgs("WORKSPACE")
-	jsonOutput := jsonFlag(lc.fs)
-	yes := yesFlag(lc.fs)
-	if helpRequested(args) {
-		lc.printUsage(lc.stdout)
-		return 0
-	}
-	pos, err := parsePositionals(lc.fs, args, 1)
-	if err != nil {
-		fmt.Fprintln(stderr, "workspaces delete requires a workspace name or ID")
-		return 2
-	}
-	if strings.TrimSpace(pos[0]) == "" {
-		fmt.Fprintln(stderr, "workspaces delete requires a non-blank workspace name or ID")
-		return 2
-	}
-	session, ok := openAPISession("workspaces delete", stderr, client, store)
-	if !ok {
-		return 1
-	}
-	ws, err := resolveWorkspaceArg(session, pos[0])
-	if err != nil {
-		fmt.Fprintf(stderr, "workspaces delete: %v\n", err)
-		return 1
-	}
-	if ws.IsDefault {
-		fmt.Fprintln(stderr, "workspaces delete: the organization default workspace cannot be deleted")
-		return 1
-	}
-	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Delete workspace %s (%s)? Its members, groups, agents, connectors and connector bindings, policies, access grants and requests, and other workspace-scoped resources are deleted with it. Pass --yes to confirm without prompting.", ws.Name, ws.ID)) {
-		return 2
-	}
-	if _, _, err := session.do(http.MethodDelete, "/api/v1/organizations/"+url.PathEscape(session.orgID)+"/workspaces/"+url.PathEscape(ws.ID), nil, nil); err != nil {
-		fmt.Fprintf(stderr, "workspaces delete: %v\n", err)
-		return 1
-	}
 	if *jsonOutput {
-		if err := json.NewEncoder(stdout).Encode(map[string]string{"id": ws.ID, "name": ws.Name, "status": "deleted"}); err != nil {
-			fmt.Fprintf(stderr, "workspaces delete: encode output: %v\n", err)
-			return 1
-		}
+		_, _ = stdout.Write(payload)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Deleted workspace %s (ID: %s).\n", ws.Name, ws.ID)
+	fmt.Fprintf(stdout, "Renamed workspace %s (ID: %s) to %s.\n", ws.Name, ws.ID, renamed.Name)
 	return 0
 }
 

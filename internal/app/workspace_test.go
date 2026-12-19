@@ -13,6 +13,10 @@ import (
 // token carries org-1, so every org-scoped request uses that id.
 func newWorkspaceServer(t *testing.T, respond func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *memoryCredentialStore) {
 	t.Helper()
+	// The saved current-workspace file lives under HOME; every workspaces
+	// test gets its own so tests cannot read (or refresh) the developer's
+	// real saved workspace.
+	t.Setenv("HOME", t.TempDir())
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		respond(w, r)
 	}))

@@ -376,10 +376,9 @@ kei workspaces list
 kei workspaces list --json
 ```
 
-Show one workspace (its identity plus the organization's billing profile),
-rename it, or set the current workspace by name or ID. `kei workspaces use`
-still saves the workspace's name, so `--workspace`-less commands keep
-resolving it:
+Show one workspace, rename it, or set the current workspace by name or ID.
+`kei workspaces use` still saves the workspace's name, so `--workspace`-less
+commands keep resolving it:
 
 ```sh
 kei workspaces get e2e --json
@@ -407,22 +406,18 @@ kei workspaces members add e2e ada@example.com
 kei workspaces members add e2e 55555555-5555-5555-5555-555555555555 --role admin --yes
 ```
 
-Show, rename or delete a workspace. WORKSPACE is a name or an ID. `get`
-merges the workspace's identity with the organization's billing profile (the
-billing Get route is keyed by organization); `update` renames via the
-catalog's `update_mask=name` route; `delete` cascades — members, groups,
-agents, connectors and connector bindings, policies and access grants are
-deleted with the workspace — and requires confirmation unless `--yes`. The
-organization default workspace cannot be deleted:
+Rename a workspace. WORKSPACE is a name or an ID; the catalog route only
+updates the name, and a saved current-workspace entry naming the old name is
+refreshed:
 
 ```sh
-kei workspaces get e2e --json
 kei workspaces update e2e --name e2e-renamed
-kei workspaces delete e2e-renamed --yes
 ```
 
 The catalog has no route to remove a workspace member, so there is no
-`kei workspaces members remove`.
+`kei workspaces members remove`. There is no `kei workspaces delete` either:
+the server leaves agents, groups and policies behind when a workspace is
+deleted, so the command waits for that to be fixed.
 
 Create a group in one workspace. `--workspace` is required, so a group never
 lands in the default workspace by omission:
