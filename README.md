@@ -694,6 +694,31 @@ kei access grant get GRANT_ID --workspace Main
 kei access grant revoke GRANT_ID --workspace Main --yes
 ```
 
+## Manage invitations
+
+List the organization's invitations. Every row shows the invitation ID, the
+invitee email, the role, the workspace the invitation pins, the status
+(pending, accepted or expired) and when it was created and expires. The
+invitation token — the secret that lets the invitee join the org — is never
+printed, in human or `--json` output:
+
+```sh
+kei invitations list [--json]
+```
+
+Revoke a pending invitation by invitee email (case-insensitive) or by
+invitation ID. The command finds the pending invitation in the list, asks for
+confirmation unless `--yes` is supplied, and then revokes it; if two pending
+invitations share the email, the command lists them by ID and refuses until
+you pass one ID. No token is ever printed, including in errors:
+
+```sh
+kei invitations revoke USER@example.com [--yes] [--json]
+kei invitations revoke INVITATION_ID --yes
+```
+
+Creating invitations is not a CLI command; send them from the console.
+
 ## Sync your Entra directory
 
 An organization admin can have Kei sync the organization's groups and members
