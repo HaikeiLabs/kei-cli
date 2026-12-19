@@ -251,7 +251,7 @@ func auditRequest(session *apiSession, command, method, path string, query url.V
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	status, payload, err := doRequest(session.client, req)
+	status, payload, err := doRequestWithLimit(session.client, req, 16<<20)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", command, withCLIUpgradeHint(session.client, err))
 		return nil, false

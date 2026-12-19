@@ -71,6 +71,9 @@ func (s *apiSession) do(method, path string, query url.Values, body any) (int, [
 		return 0, nil, withCLIUpgradeHint(s.client, err)
 	}
 	if status < 200 || status > 299 {
+		if isHTMLBody(payload) {
+			return 0, nil, withCLIUpgradeHint(s.client, fmt.Errorf("endpoint %s returned HTML (status %d); this API is not available yet", endpoint, status))
+		}
 		return status, nil, withCLIUpgradeHint(s.client, fmt.Errorf("%s (HTTP %d)", connectorErrorMessage(payload), status))
 	}
 	return status, payload, nil
