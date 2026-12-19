@@ -28,6 +28,97 @@ const workspaceListWithScratchResponse = `[{"id":"` + testWorkspaceID + `","org_
 // response: the renamed workspace row.
 const workspaceUpdateResponse = `{"id":"` + scratchWorkspaceID + `","org_id":"org-1","name":"Renamed","is_default":false,"created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-19T10:00:00Z"}`
 
+// letteredWorkspaceID is a workspace UUID containing hex letters, so the
+// uppercase, undashed and {braced} forms the server accepts are
+// distinguishable from the canonical row the org workspaces list stores.
+const letteredWorkspaceID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+// workspaceListLetterIDResponse is the org workspaces list with a single
+// workspace carrying that ID.
+const workspaceListLetterIDResponse = `[{"id":"` + letteredWorkspaceID + `","org_id":"org-1","name":"Main","is_default":true,"created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-02T10:00:00Z","agent_count":2,"installation_count":1}]`
+
+// letteredUpdateResponse is the PATCH response renaming that workspace.
+const letteredUpdateResponse = `{"id":"` + letteredWorkspaceID + `","org_id":"org-1","name":"Renamed","is_default":true,"created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-19T10:00:00Z"}`
+
+// TestWorkspacesTypedIDVariantsResolve covers get, update and use accepting
+// a WORKSPACE typed in the UUID forms the server accepts (uppercase,
+// undashed, {braced}): resolution matches on the parsed canonical form, so
+// the commands find the workspace instead of erroring 'not found'.
+func TestWorkspacesTypedIDVariantsResolve(t *testing.T) {
+	cases := []struct {
+		name  string
+		typed string
+		run   func(*httptest.Server, *memoryCredentialStore, *bytes.Buffer, *bytes.Buffer) int
+		check func(*testing.T, *httptest.Server, string)
+	}{
+		{
+			name:  "get braced",
+			typed: "{" + strings.ToUpper(letteredWorkspaceID) + "}",
+			run: func(server *httptest.Server, store *memoryCredentialStore, stdout, stderr *bytes.Buffer) int {
+				return runWorkspaceCommand([]string{"get", "{" + strings.ToUpper(letteredWorkspaceID) + "}"}, stdout, stderr, strings.NewReader(""), server.Client(), store)
+			},
+			check: func(t *testing.T, server *httptest.Server, out string) {
+				if !strings.Contains(out, "Main") || !strings.Contains(out, letteredWorkspaceID) {
+					t.Fatalf("get output = %q", out)
+				}
+			},
+		},
+		{
+			name:  "update uppercase",
+			typed: strings.ToUpper(letteredWorkspaceID),
+			run: func(server *httptest.Server, store *memoryCredentialStore, stdout, stderr *bytes.Buffer) int {
+				return runWorkspaceCommand([]string{"update", strings.ToUpper(letteredWorkspaceID), "--name", "Renamed"}, stdout, stderr, strings.NewReader(""), server.Client(), store)
+			},
+			check: func(t *testing.T, server *httptest.Server, out string) {
+				if !strings.Contains(out, "Renamed workspace Main") {
+					t.Fatalf("update output = %q", out)
+				}
+			},
+		},
+		{
+			name:  "use undashed",
+			typed: strings.ReplaceAll(letteredWorkspaceID, "-", ""),
+			run: func(server *httptest.Server, store *memoryCredentialStore, stdout, stderr *bytes.Buffer) int {
+				return runWorkspaceCommand([]string{"use", strings.ReplaceAll(letteredWorkspaceID, "-", "")}, stdout, stderr, strings.NewReader(""), server.Client(), store)
+			},
+			check: func(t *testing.T, server *httptest.Server, out string) {
+				if !strings.Contains(out, "Main") {
+					t.Fatalf("use output = %q", out)
+				}
+				if saved, err := loadCurrentWorkspace(server.URL); err != nil || saved != "Main" {
+					t.Fatalf("saved current workspace = %q (err %v), want Main", saved, err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/organizations/org-1/workspaces":
+					requireOrgWorkspacesList(t, r)
+					_, _ = w.Write([]byte(workspaceListLetterIDResponse))
+				case r.URL.Path == "/api/v1/organizations/org-1/workspaces/"+letteredWorkspaceID:
+					if r.Method != http.MethodPatch {
+						t.Fatalf("request = %s, want PATCH", r.Method)
+					}
+					if got := r.URL.Query().Get("update_mask"); got != "name" {
+						t.Fatalf("update_mask = %q, want name", got)
+					}
+					_, _ = w.Write([]byte(letteredUpdateResponse))
+				default:
+					t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+				}
+			})
+			var stdout, stderr bytes.Buffer
+			if code := tc.run(server, store, &stdout, &stderr); code != 0 {
+				t.Fatalf("exit=%d, stderr=%s", code, stderr.String())
+			}
+			tc.check(t, server, stdout.String())
+		})
+	}
+}
+
 // respondGetServer serves the org workspaces list plus the routes a command
 // mutates: name the route key ("patch") for what it should answer with; nil
 // fails the test as an unexpected request. There is deliberately no billing
