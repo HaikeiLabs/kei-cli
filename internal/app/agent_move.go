@@ -30,6 +30,8 @@ var agentsGroup = commandGroup{
 	commands: []groupCommand{
 		{name: "list", summary: "List agents"},
 		{name: "create", summary: "Create an agent"},
+		{name: "get", summary: "Show an agent"},
+		{name: "update", summary: "Update an agent's name or description"},
 		{name: "move", summary: "Move an agent to another workspace"},
 		{name: "delete", summary: "Delete an agent"},
 	},
@@ -48,6 +50,10 @@ func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 		return runAgentList(rest, stdout, stderr, client, store)
 	case "create":
 		return runAgentCreate(rest, stdout, stderr, stdin, client, store)
+	case "get":
+		return runAgentGet(rest, stdout, stderr, client, store)
+	case "update":
+		return runAgentUpdate(rest, stdout, stderr, client, store)
 	case "move":
 		return runAgentMove(rest, stdout, stderr, stdin, client, store)
 	case "delete":
