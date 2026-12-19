@@ -91,7 +91,7 @@ func runBotAgentsList(args []string, stdout, stderr io.Writer, client *http.Clie
 	}
 	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, baseURL+"/api/v1/organizations/"+url.PathEscape(orgID)+"/runtime-installations/"+url.PathEscape(*installationID)+"/agents", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		fmt.Fprintf(stderr, "bot agents list: %v\n", err)
 		return 1
@@ -181,7 +181,7 @@ func runBotAgentsRemove(args []string, stdout, stderr io.Writer, client *http.Cl
 }
 
 func doBotAgentMutation(req *http.Request, stdout, stderr io.Writer, client *http.Client) int {
-	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		fmt.Fprintf(stderr, "bot agents request: %v\n", err)
 		return 1

@@ -85,7 +85,7 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	status, response, err := doRequest(client, req, 16<<10)
+	status, response, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot update: request: %v\n", err)
 		return 1

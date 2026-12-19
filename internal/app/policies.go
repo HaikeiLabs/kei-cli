@@ -259,7 +259,7 @@ func (s *policySession) request(method, endpoint string, body any) ([]byte, erro
 		return nil, withCLIUpgradeHint(s.client, err)
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := readResponse(resp.Body, 4<<20)
 	if err != nil {
 		return nil, withCLIUpgradeHint(s.client, err)
 	}

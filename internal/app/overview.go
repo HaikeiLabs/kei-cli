@@ -118,7 +118,7 @@ func runOverviewCommand(args []string, stdout, stderr io.Writer, client *http.Cl
 		return 2
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	status, body, err := doRequest(client, req, 1<<20)
+	status, body, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "overview: %v\n", withCLIUpgradeHint(client, err))
 		return 1

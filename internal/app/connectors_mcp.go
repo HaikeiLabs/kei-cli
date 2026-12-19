@@ -368,7 +368,7 @@ func runConnectorsTemplates(args []string, stdout, stderr io.Writer, client *htt
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	status, payload, err := doRequest(client, req, 4<<20)
+	status, payload, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "connectors templates: %v\n", withCLIUpgradeHint(client, err))
 		return 1

@@ -66,7 +66,7 @@ func (s *apiSession) do(method, path string, query url.Values, body any) (int, [
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	status, payload, err := doRequest(s.client, req, 4<<20)
+	status, payload, err := doRequest(s.client, req)
 	if err != nil {
 		return 0, nil, withCLIUpgradeHint(s.client, err)
 	}

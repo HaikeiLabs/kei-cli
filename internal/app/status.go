@@ -90,7 +90,7 @@ func getRuntimeInstallationStatus(ctx context.Context, client *http.Client, base
 		return nil, fmt.Errorf("build runtime status request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+cliToken)
-	statusCode, body, err := doRequest(client, req, 32<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		return nil, fmt.Errorf("get runtime status: %w", err)
 	}

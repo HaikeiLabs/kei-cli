@@ -525,7 +525,7 @@ func createBotInstallationWithOptions(ctx context.Context, apiURL, agentID, plat
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		return nil, fmt.Errorf("create installation: %w", err)
 	}
@@ -642,7 +642,7 @@ func startDeviceAuthorization(ctx context.Context, client *http.Client, baseURL,
 		return nil, fmt.Errorf("build device authorization start: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	status, respBody, err := doRequest(client, req, 4<<10)
+	status, respBody, err := doRequest(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("start device authorization: %w", err)
 	}
@@ -672,7 +672,7 @@ func exchangeDeviceAuthorization(ctx context.Context, client *http.Client, baseU
 		return nil, fmt.Errorf("build device authorization exchange: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	status, respBody, err := doRequest(client, req, 4<<10)
+	status, respBody, err := doRequest(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("exchange device authorization: %w", err)
 	}
@@ -775,26 +775,32 @@ func checkHTMLFallthrough(resp *http.Response, body []byte) error {
 	return nil
 }
 
-// doRequest performs an HTTP request and reads the response body (up to
-// maxBody bytes). The cap exists for bounded memory: error bodies only feed
-// user-facing messages and needn't be large.
-//
-// Known risk: io.LimitReader truncates silently, so a 2xx body over maxBody
-// produces truncated JSON that fails to parse. For non-GET requests the server
-// may have already applied the change even if the response is discarded.
-// TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates.
-func doRequest(client *http.Client, req *http.Request, maxBody int64) (int, []byte, error) {
+// readResponse bounds a response without ever returning partial data.
+func readResponse(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("response too large (limit %d bytes)", limit)
+	}
+	return body, nil
+}
+
+// doRequest performs an HTTP request with a shared response size limit.
+// The optional legacy argument keeps workspace.go compatible with concurrent work.
+func doRequest(client *http.Client, req *http.Request, _ ...int64) (int, []byte, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	body, err := readResponse(resp.Body, 4<<20)
 	if err != nil {
-		return resp.StatusCode, body, fmt.Errorf("read response: %w", err)
+		return resp.StatusCode, nil, err
 	}
 	if err := checkHTMLFallthrough(resp, body); err != nil {
-		return resp.StatusCode, body, err
+		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, body, nil
 }

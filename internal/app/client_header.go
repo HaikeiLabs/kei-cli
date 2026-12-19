@@ -112,10 +112,10 @@ func (t *clientHeaderTransport) isExpiredCLILogin(req *http.Request) bool {
 // expired-login error or the same response with its body buffered, so the
 // caller sees exactly the answer the server sent.
 func expiredLoginResponse(resp *http.Response) (*http.Response, error) {
-	body, err := io.ReadAll(io.LimitReader(resp.Body, expiredLoginBodyCap))
+	body, err := readResponse(resp.Body, expiredLoginBodyCap)
 	_ = resp.Body.Close()
 	if err != nil {
-		return nil, &expiredLoginError{StatusCode: resp.StatusCode}
+		return nil, err
 	}
 	switch apiErrorReason(body) {
 	case "", "INVALID_CLI_TOKEN", "UNAUTHENTICATED":
