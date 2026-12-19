@@ -293,6 +293,35 @@ func TestInvitationsRevokeRedactsTokenOnTransportError(t *testing.T) {
 	}
 }
 
+func TestInvitationsListEmpty(t *testing.T) {
+	for _, body := range []string{"[]", "null"} {
+		server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+			requireInvitationsList(t, r)
+			_, _ = w.Write([]byte(body))
+		})
+		var stdout, stderr bytes.Buffer
+		if code := runInvitationsCommand([]string{"list"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+			t.Fatalf("list body %s: exit=%d stderr=%s", body, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "No invitations.") {
+			t.Fatalf("list body %s: stdout = %q", body, stdout.String())
+		}
+
+		server, store = newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+			requireInvitationsList(t, r)
+			_, _ = w.Write([]byte(body))
+		})
+		stdout.Reset()
+		stderr.Reset()
+		if code := runInvitationsCommand([]string{"list", "--json"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+			t.Fatalf("list --json body %s: exit=%d stderr=%s", body, code, stderr.String())
+		}
+		if strings.TrimSpace(stdout.String()) != "[]" {
+			t.Fatalf("list --json body %s: stdout = %q", body, stdout.String())
+		}
+	}
+}
+
 func TestInvitationsRevokeBlankArgument(t *testing.T) {
 	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("request sent for a blank argument: %s %s", r.Method, r.URL.String())
