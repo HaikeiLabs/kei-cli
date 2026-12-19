@@ -1,0 +1,423 @@
+package app
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// newWorkspaceServer is a fake Kei host for the workspaces commands: the CLI
+// token carries org-1, so every org-scoped request uses that id.
+func newWorkspaceServer(t *testing.T, respond func(w http.ResponseWriter, r *http.Request)) (*httptest.Server, *memoryCredentialStore) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respond(w, r)
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("KEI_WEB_URL", server.URL)
+	t.Setenv("KEI_WORKSPACE", "")
+	t.Setenv("KEI_WORKSPACE_ID", "")
+	return server, &memoryCredentialStore{server: server.URL, token: testToken("org-1")}
+}
+
+// requireOrgWorkspacesList asserts the org workspaces list request the
+// name-or-ID resolver makes first.
+func requireOrgWorkspacesList(t *testing.T, r *http.Request) {
+	t.Helper()
+	requireBearer(t, r)
+	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/organizations/org-1/workspaces" {
+		t.Fatalf("request = %s %s", r.Method, r.URL.Path)
+	}
+}
+
+// requireWorkspaceMembersRoute asserts the org-scoped workspace members route
+// the members commands call after resolving WORKSPACE.
+func requireWorkspaceMembersRoute(t *testing.T, r *http.Request, method string) {
+	t.Helper()
+	requireBearer(t, r)
+	want := "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members"
+	if r.Method != method || r.URL.Path != want {
+		t.Fatalf("request = %s %s, want %s %s", r.Method, r.URL.Path, method, want)
+	}
+}
+
+// workspaceListResponse is the catalog's GET .../workspaces body: one default
+// workspace named Main.
+const workspaceListResponse = `[{"id":"` + testWorkspaceID + `","org_id":"org-1","name":"Main","is_default":true,"created_at":"2026-12-01T10:00:00Z","updated_at":"2026-12-02T10:00:00Z","agent_count":2,"installation_count":1}]`
+
+// readBody drains and returns a fake request's body.
+func readBody(t *testing.T, r *http.Request) string {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		t.Fatalf("read request body: %v", err)
+	}
+	return string(body)
+}
+
+// workspaceMembersResponse is the catalog's GET .../members body. The second
+// row has no email: the field is optional (omitempty).
+const workspaceMembersResponse = `[
+	{"workspace_id":"` + testWorkspaceID + `","user_id":"55555555-5555-5555-5555-555555555555","email":"ada@example.com","role":"member","joined_at":"2026-12-10T10:00:00Z"},
+	{"workspace_id":"` + testWorkspaceID + `","user_id":"66666666-6666-6666-6666-666666666666","role":"admin","joined_at":"2026-12-11T10:00:00Z"}
+]`
+
+func TestWorkspacesMembersListShowsMembers(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodGet)
+			_, _ = w.Write([]byte(workspaceMembersResponse))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", "Main"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	out := stdout.String() + stderr.String()
+	for _, want := range []string{
+		"55555555-5555-5555-5555-555555555555", "ada@example.com", "member",
+		"66666666-6666-6666-6666-666666666666", "admin", "2026-12-10T10:00:00Z",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("members list output missing %q: %q", want, out)
+		}
+	}
+}
+
+func TestWorkspacesMembersListJSON(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodGet)
+			_, _ = w.Write([]byte(workspaceMembersResponse))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", testWorkspaceID, "--json"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		`"workspace_id":"` + testWorkspaceID + `"`,
+		`"user_id":"55555555-5555-5555-5555-555555555555"`,
+		`"email":"ada@example.com"`,
+		`"role":"member"`,
+		`"joined_at":"2026-12-10T10:00:00Z"`,
+		`"user_id":"66666666-6666-6666-6666-666666666666"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("members list --json missing %q: %q", want, out)
+		}
+	}
+}
+
+func TestWorkspacesMembersListEmpty(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodGet)
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", "Main"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "No members.") {
+		t.Fatalf("empty members list output = %q, want a No members line", stdout.String())
+	}
+}
+
+func TestWorkspacesMembersListJSONEmpty(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodGet)
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", "Main", "--json"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if strings.TrimSpace(stdout.String()) != "[]" {
+		t.Fatalf("empty members list --json = %q, want []", stdout.String())
+	}
+}
+
+func TestWorkspacesMembersListUnknownWorkspace(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requireOrgWorkspacesList(t, r)
+		_, _ = w.Write([]byte(workspaceListResponse))
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", "missing"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Main") || !strings.Contains(stderr.String(), testWorkspaceID) {
+		t.Fatalf("unknown workspace error = %q, want available workspaces listed", stderr.String())
+	}
+}
+
+func TestWorkspacesMembersListDuplicateNames(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requireOrgWorkspacesList(t, r)
+		_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main"},{"id":"77777777-7777-7777-7777-777777777777","name":"Main"}]`))
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", "Main"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	out := stderr.String()
+	if !strings.Contains(out, "multiple workspaces match name") {
+		t.Fatalf("duplicate name error = %q", out)
+	}
+	if !strings.Contains(out, testWorkspaceID) || !strings.Contains(out, "77777777-7777-7777-7777-777777777777") {
+		t.Fatalf("duplicate name error = %q, want both workspace IDs", out)
+	}
+}
+
+func TestWorkspacesMembersListBlankWorkspace(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", ""}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+		t.Fatalf("exit=%d, want 2; stderr=%s", code, stderr.String())
+	}
+}
+
+func TestWorkspacesMembersListForbidden(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"reason":"PERMISSION_DENIED","message":"caller is not a workspace member"}}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "list", "Main"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "caller is not a workspace member") {
+		t.Fatalf("403 message = %q", stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddWithID(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			if got := r.URL.Query().Get("update_mask"); got != "" {
+				t.Fatalf("add sent update_mask %q", got)
+			}
+			body := readBody(t, r)
+			if !strings.Contains(body, `"user_id":"55555555-5555-5555-5555-555555555555"`) || !strings.Contains(body, `"role":"member"`) {
+				t.Fatalf("add body = %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"added"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "Added") || !strings.Contains(stdout.String(), "Main") {
+		t.Fatalf("add output = %q", stdout.String())
+	}
+}
+
+func TestWorkspacesMembersAddRoleAdmin(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			body := readBody(t, r)
+			if !strings.Contains(body, `"role":"admin"`) {
+				t.Fatalf("add body = %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"added"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--role", "admin", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddResolvesEmail(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			requireBearer(t, r)
+			if r.URL.Query().Get("page_size") == "" {
+				t.Fatalf("users list page_size missing: %s", r.URL.RawQuery)
+			}
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			requireWorkspaceMembersRoute(t, r, http.MethodPost)
+			body := readBody(t, r)
+			if !strings.Contains(body, `"user_id":"55555555-5555-5555-5555-555555555555"`) {
+				t.Fatalf("add body = %s", body)
+			}
+			_, _ = w.Write([]byte(`{"status":"added"}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example.com", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "ada@example.com") {
+		t.Fatalf("add output = %q", stdout.String())
+	}
+}
+
+func TestWorkspacesMembersAddEmailUnknown(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			_, _ = w.Write([]byte(`{"users":[],"next_page_token":""}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "nobody@example.com", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "nobody@example.com") {
+		t.Fatalf("unknown email error = %q", stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddRequiresYes(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/users":
+			_, _ = w.Write([]byte(`{"users":[{"name":"users/55555555-5555-5555-5555-555555555555","email":"ada@example.com"}],"next_page_token":""}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			t.Fatalf("add sent without --yes: %s %s", r.Method, r.URL.Path)
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "ada@example.com"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+		t.Fatalf("exit=%d, want 2; stderr=%s", code, stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddValidatesRole(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--role", "owner", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+		t.Fatalf("exit=%d, want 2; stderr=%s", code, stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddBlankUser(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 2 {
+		t.Fatalf("exit=%d, want 2; stderr=%s", code, stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddForbidden(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":{"code":403,"reason":"PERMISSION_DENIED","message":"user is not a member of this organization"}}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "user is not a member of this organization") {
+		t.Fatalf("403 message = %q", stderr.String())
+	}
+}
+
+func TestWorkspacesMembersAddSeatConflict(t *testing.T) {
+	server, store := newWorkspaceServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/organizations/org-1/workspaces":
+			requireOrgWorkspacesList(t, r)
+			_, _ = w.Write([]byte(workspaceListResponse))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/members":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":{"code":409,"reason":"FAILED_PRECONDITION","message":"organization seat capacity exceeded"}}`))
+		default:
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceCommand([]string{"members", "add", "Main", "55555555-5555-5555-5555-555555555555", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
+		t.Fatalf("exit=%d, want 1; stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "seat capacity exceeded") {
+		t.Fatalf("409 message = %q", stderr.String())
+	}
+}
