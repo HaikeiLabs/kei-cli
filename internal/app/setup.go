@@ -164,7 +164,11 @@ func verifyRuntimeToken(ctx context.Context, client *http.Client, controlPlaneUR
 		return nil, fmt.Errorf("runtime identity request returned HTTP %d", response.StatusCode)
 	}
 	var identity runtimeIdentity
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&identity); err != nil {
+	payload, err := readResponse(response.Body, 32<<10)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(payload, &identity); err != nil {
 		return nil, fmt.Errorf("decode runtime identity response: %w", err)
 	}
 	if identity.ID == "" || identity.OrgID == "" || identity.Platform == "" {

@@ -99,7 +99,7 @@ func (s *accessGrantSession) do(method, path string, body any) ([]byte, error) {
 		return nil, withCLIUpgradeHint(s.client, err)
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := readResponse(resp.Body, 4<<20)
 	if err != nil {
 		return nil, withCLIUpgradeHint(s.client, err)
 	}

@@ -67,7 +67,7 @@ func runBotBindCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, _, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, _, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		fmt.Fprintf(stderr, "bot bind failed: %v\n", err)
 		return 1

@@ -93,7 +93,7 @@ func harnessRequest(ctx context.Context, client *http.Client, baseURL, token, me
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := readResponse(resp.Body, 4<<20)
 	return payload, resp.StatusCode, err
 }
 
@@ -199,7 +199,7 @@ func defaultAgentID(client *http.Client, baseURL, token, installationID string) 
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, body, err := doRequest(client, req, 4<<10)
+	statusCode, body, err := doRequest(client, req)
 	if err != nil {
 		return "", err
 	}
@@ -639,7 +639,7 @@ func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath s
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	respBody, err := readResponse(resp.Body, 64<<10)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness sync: read response: %v\n", err)
 		return 1
@@ -756,7 +756,7 @@ func fetchHarnessBundle(ctx context.Context, config runtimeConfig, client *http.
 	if err != nil {
 		return bundle, nil, fmt.Errorf("fetch bundle: %w", err)
 	}
-	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	payload, readErr := readResponse(resp.Body, 8<<20)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return bundle, nil, fmt.Errorf("read bundle: %w", readErr)
@@ -774,7 +774,7 @@ func fetchHarnessBundle(ctx context.Context, config runtimeConfig, client *http.
 		if err != nil {
 			return bundle, nil, fmt.Errorf("fetch v1 bundle: %w", err)
 		}
-		payload, readErr = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		payload, readErr = readResponse(resp.Body, 8<<20)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return bundle, nil, fmt.Errorf("read v1 bundle: %w", readErr)

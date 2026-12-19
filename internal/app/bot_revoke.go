@@ -70,7 +70,7 @@ func runBotLifecycleCommand(action string, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	status, body, err := doRequest(client, req, 4<<10)
+	status, body, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot %s: request: %v\n", action, err)
 		return 1
