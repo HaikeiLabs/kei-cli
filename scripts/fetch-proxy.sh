@@ -14,6 +14,11 @@ set -euo pipefail
 # derived from the release contract below so a malformed environment value
 # cannot append a second platform suffix or an unmatched template delimiter.
 #
+# Every archive is verified against its SHA-256 in
+#   kei-proxy/<version>/kei-proxy_<version>_checksums.txt
+# before it is extracted. A missing checksums file, a missing line or a
+# mismatch fails the fetch.
+#
 # The version is read from the KEI_PROXY_VERSION file at the repo root.
 # Override with the KEI_PROXY_VERSION environment variable if needed.
 
@@ -43,7 +48,55 @@ if [ -z "${AWS_S3_RELEASES_BUCKET:-}" ] && [ -z "${AWS_S3_RELEASES_URL_BASE:-}" 
   exit 1
 fi
 
+if command -v sha256sum >/dev/null 2>&1; then
+  SHA256=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+  SHA256=(shasum -a 256)
+else
+  echo "Error: no SHA-256 tool found (tried sha256sum, shasum)." >&2
+  exit 1
+fi
+
+# download FILE DESTINATION: fetch one file from the pinned release directory.
+download() {
+  local artifact="$1" destination="$2"
+  if [ -n "${AWS_S3_RELEASES_BUCKET:-}" ]; then
+    aws s3 cp \
+      "s3://${AWS_S3_RELEASES_BUCKET}/${PROJECT}/${VERSION}/${artifact}" \
+      "$destination" \
+      --region "${AWS_S3_RELEASES_REGION:-${AWS_REGION:-us-east-1}}"
+  else
+    curl -fsSL --connect-timeout 15 --retry 3 \
+      "${AWS_S3_RELEASES_URL_BASE%/}/${PROJECT}/${VERSION}/${artifact}" \
+      -o "$destination"
+  fi
+}
+
+# verify_checksum ARCHIVE FILENAME: compare with the line naming exactly FILENAME.
+verify_checksum() {
+  local archive="$1" artifact="$2" expected actual
+  expected="$(awk -v name="$artifact" '$2 == name || $2 == "*" name { print $1 }' "$checksums")"
+  if [ -z "$expected" ]; then
+    echo "Error: no checksum for $artifact in $checksums_name." >&2
+    return 1
+  fi
+  actual="$("${SHA256[@]}" < "$archive" | awk '{ print $1 }')"
+  if [ "$actual" != "$expected" ]; then
+    echo "Error: checksum mismatch for $artifact: expected $expected, got $actual." >&2
+    return 1
+  fi
+  echo "Verified $artifact (sha256 $actual)"
+}
+
 mkdir -p "$OUTPUT_DIR"
+
+checksums_name="kei-proxy_${VERSION}_checksums.txt"
+checksums="$OUTPUT_DIR/$checksums_name"
+trap 'rm -f "$checksums"' EXIT
+if ! download "$checksums_name" "$checksums"; then
+  echo "Error: could not download $checksums_name; refusing to use unverified archives." >&2
+  exit 1
+fi
 
 for os in darwin linux; do
   for arch in amd64 arm64; do
@@ -61,15 +114,10 @@ for os in darwin linux; do
     archive="$destination/$artifact"
     mkdir -p "$destination"
 
-    if [ -n "${AWS_S3_RELEASES_BUCKET:-}" ]; then
-      aws s3 cp \
-        "s3://${AWS_S3_RELEASES_BUCKET}/${PROJECT}/${VERSION}/${artifact}" \
-        "$archive" \
-        --region "${AWS_S3_RELEASES_REGION:-${AWS_REGION:-us-east-1}}"
-    else
-      curl -fsSL --connect-timeout 15 --retry 3 \
-        "${AWS_S3_RELEASES_URL_BASE%/}/${PROJECT}/${VERSION}/${artifact}" \
-        -o "$archive"
+    download "$artifact" "$archive"
+    if ! verify_checksum "$archive" "$artifact"; then
+      rm -f "$archive"
+      exit 1
     fi
 
     tar -xzf "$archive" -C "$destination"
