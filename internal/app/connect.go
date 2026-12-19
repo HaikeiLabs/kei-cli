@@ -2,12 +2,16 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/HaikeiLabs/kei-cli/internal/harness"
 )
@@ -267,12 +271,46 @@ func connectWorkspaceName(workspaces []workspaceInfo, id string) string {
 // --- the real steps: each calls the existing command's code path ---
 
 func connectInitInstallation(f *connectFlow) error {
-	installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", connectInstallationName(), f.workspaceID, io.Discard, f.client, f.store)
-	if err != nil {
-		return err
+	const maxAttempts = 5
+	base := connectInstallationName()
+	name := limitConnectName(base, 128)
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		installation, err := createBotInstallation(context.Background(), keiWebURL(), "", "cli", name, f.workspaceID, io.Discard, f.client, f.store)
+		if err == nil {
+			f.installationID = installation.ID
+			if name != base {
+				fmt.Fprintf(f.stdout, "Installation name: %s\n", name)
+			}
+			return nil
+		}
+		var status *httpStatusError
+		var apiErr aipError
+		if !errors.As(err, &status) || status.StatusCode != http.StatusConflict || json.Unmarshal(status.body, &apiErr) != nil || apiErr.Detail.Reason != "ALREADY_EXISTS" || apiErr.Detail.Message != "an installation with this name already exists" {
+			return err
+		}
+		if attempt == maxAttempts-1 {
+			return errors.New("installation name is taken after multiple attempts; choose a unique name and start manual setup with kei bot init --platform cli --name YOUR_UNIQUE_NAME")
+		}
+		var random [4]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return fmt.Errorf("generate installation name: %w", err)
+		}
+		suffix := "-" + hex.EncodeToString(random[:])
+		name = limitConnectName(base, 128-len(suffix)) + suffix
 	}
-	f.installationID = installation.ID
-	return nil
+	panic("unreachable")
+}
+
+// Keep UTF-8 intact while respecting the server's byte limit.
+func limitConnectName(name string, limit int) string {
+	if len(name) <= limit {
+		return name
+	}
+	name = name[:limit]
+	for !utf8.ValidString(name) {
+		name = name[:len(name)-1]
+	}
+	return name
 }
 
 func connectIssueCredential(f *connectFlow) error {

@@ -530,7 +530,11 @@ func createBotInstallationWithOptions(ctx context.Context, apiURL, agentID, plat
 		return nil, fmt.Errorf("create installation: %w", err)
 	}
 	if statusCode != http.StatusOK && statusCode != http.StatusCreated {
-		return nil, fmt.Errorf("create installation returned %d", statusCode)
+		var apiErr aipError
+		if json.Unmarshal(body, &apiErr) == nil && apiErr.Detail.Message != "" {
+			return nil, fmt.Errorf("create installation returned %d: %s: %s: %w", statusCode, apiErr.Detail.Reason, apiErr.Detail.Message, &httpStatusError{StatusCode: statusCode, body: body})
+		}
+		return nil, fmt.Errorf("create installation returned %d: %w", statusCode, &httpStatusError{StatusCode: statusCode, body: body})
 	}
 	var installation createRuntimeInstallationResponse
 	if err := json.Unmarshal(body, &installation); err != nil {

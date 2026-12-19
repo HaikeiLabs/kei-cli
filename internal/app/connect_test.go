@@ -409,3 +409,79 @@ func TestConnectHarnessKindCursor(t *testing.T) {
 		t.Fatal("cursor-code must not resolve")
 	}
 }
+
+func TestConnectInstallationNameConflicts(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		conflicts    int
+		other        bool
+		wantRequests int
+		wantError    bool
+	}{
+		{"normal", 0, false, 1, false},
+		{"first taken", 1, false, 2, false},
+		{"several taken", 3, false, 4, false},
+		{"all taken", 100, false, 5, true},
+		{"other conflict", 1, true, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var names []string
+			_, server, _ := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+				if r.Method != http.MethodPost || r.Path != "/api/v1/organizations/org-1/runtime-installations" {
+					t.Errorf("unexpected request %s %s", r.Method, r.Path)
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				name, _ := r.Body["display_name"].(string)
+				names = append(names, name)
+				if len(names) <= tc.conflicts {
+					w.WriteHeader(http.StatusConflict)
+					if tc.other {
+						_, _ = w.Write([]byte(`{"error":{"code":409,"message":"other conflict","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ALREADY_EXISTS"}]}}`))
+					} else {
+						_, _ = w.Write([]byte(`{"error":{"code":409,"message":"an installation with this name already exists","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"ALREADY_EXISTS"}]}}`))
+					}
+					return
+				}
+				w.WriteHeader(http.StatusCreated)
+				_, _ = w.Write([]byte(`{"id":"new-installation"}`))
+			})
+			var output bytes.Buffer
+			flow := &connectFlow{client: server.Client(), store: &memoryCredentialStore{server: server.URL, token: testCLIToken}, stdout: &output, workspaceID: testWorkspaceID}
+			err := connectInitInstallation(flow)
+			if (err != nil) != tc.wantError {
+				t.Errorf("error = %v, want error %v", err, tc.wantError)
+			}
+			if len(names) != tc.wantRequests {
+				t.Errorf("requests = %d, want %d", len(names), tc.wantRequests)
+			}
+			if len(names) == 0 {
+				return
+			}
+			if names[0] != connectInstallationName() {
+				t.Errorf("first name = %q", names[0])
+			}
+			seen := map[string]bool{}
+			for _, name := range names {
+				if len(name) > 128 || seen[name] {
+					t.Errorf("invalid or repeated name %q", name)
+				}
+				seen[name] = true
+			}
+			if err == nil && len(names) > 1 && !strings.Contains(output.String(), names[len(names)-1]) {
+				t.Errorf("output %q missing chosen name", output.String())
+			}
+			if tc.name == "all taken" && (err == nil || !strings.Contains(err.Error(), "taken") || !strings.Contains(err.Error(), "kei bot init --platform cli --name")) {
+				t.Errorf("missing recovery guidance: %v", err)
+			}
+		})
+	}
+}
+
+func TestLimitConnectName(t *testing.T) {
+	name := strings.Repeat("a", 126) + "é" + "x"
+	got := limitConnectName(name, 127)
+	if got != strings.Repeat("a", 126) {
+		t.Fatalf("truncated name = %q", got)
+	}
+}
