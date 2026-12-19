@@ -383,6 +383,22 @@ creator and grants you initial membership:
 kei workspaces create --name e2e --yes
 ```
 
+List a workspace's members, or add one. WORKSPACE is a name or an ID, and
+USER is a user ID or an email (resolved through the users list). Adding a
+member requires the workspace's organization seat capacity and an
+organization admin. The member list is read before writing: a user who is
+already a member is left as-is unless `--role` is passed, and then the
+confirmation names the role change (from X to Y):
+
+```sh
+kei workspaces members list e2e --json
+kei workspaces members add e2e ada@example.com
+kei workspaces members add e2e 55555555-5555-5555-5555-555555555555 --role admin --yes
+```
+
+The catalog has no route to remove a workspace member, so there is no
+`kei workspaces members remove`.
+
 Create a group in one workspace. `--workspace` is required, so a group never
 lands in the default workspace by omission:
 
