@@ -397,7 +397,9 @@ kei workspaces create --name e2e --yes
 List a workspace's members, or add one. WORKSPACE is a name or an ID, and
 USER is a user ID or an email (resolved through the users list). Adding a
 member requires the workspace's organization seat capacity and an
-organization admin:
+organization admin. The member list is read before writing: a user who is
+already a member is left as-is unless `--role` is passed, and then the
+confirmation names the role change (from X to Y):
 
 ```sh
 kei workspaces members list e2e --json

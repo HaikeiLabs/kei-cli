@@ -115,6 +115,36 @@ func runUsersCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 	}
 }
 
+// listAllUsers fetches every page of the users list. The identity service
+// returns only the caller's organization's users to org admins.
+func listAllUsers(session *apiSession, pageSize int) ([]identityUser, error) {
+	var all []identityUser
+	pageToken := ""
+	for {
+		query := url.Values{"page_size": {strconv.Itoa(pageSize)}}
+		if pageToken != "" {
+			query.Set("page_token", pageToken)
+		}
+		_, payload, err := session.do(http.MethodGet, "/api/v1/users", query, nil)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Users         []identityUser `json:"users"`
+			NextPageToken string         `json:"next_page_token"`
+		}
+		if err := json.Unmarshal(payload, &page); err != nil {
+			return nil, fmt.Errorf("decode response: %v", err)
+		}
+		all = append(all, page.Users...)
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return all, nil
+}
+
 func runUsersList(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("users", "list", "List users", stdout, stderr)
 	jsonOutput := jsonFlag(lc.fs)
@@ -131,31 +161,10 @@ func runUsersList(args []string, stdout, stderr io.Writer, client *http.Client, 
 	if !ok {
 		return 1
 	}
-	var all []identityUser
-	pageToken := ""
-	for {
-		query := url.Values{"page_size": {strconv.Itoa(*pageSize)}}
-		if pageToken != "" {
-			query.Set("page_token", pageToken)
-		}
-		_, payload, err := session.do(http.MethodGet, "/api/v1/users", query, nil)
-		if err != nil {
-			fmt.Fprintf(stderr, "users list: %v\n", err)
-			return 1
-		}
-		var page struct {
-			Users         []identityUser `json:"users"`
-			NextPageToken string         `json:"next_page_token"`
-		}
-		if err := json.Unmarshal(payload, &page); err != nil {
-			fmt.Fprintf(stderr, "users list: decode response: %v\n", err)
-			return 1
-		}
-		all = append(all, page.Users...)
-		if page.NextPageToken == "" {
-			break
-		}
-		pageToken = page.NextPageToken
+	all, err := listAllUsers(session, *pageSize)
+	if err != nil {
+		fmt.Fprintf(stderr, "users list: %v\n", err)
+		return 1
 	}
 	if *jsonOutput {
 		enc := json.NewEncoder(stdout)
