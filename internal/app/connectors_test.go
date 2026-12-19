@@ -1071,8 +1071,152 @@ func TestConnectorsConnectTimeout(t *testing.T) {
 	if code != 1 || !strings.Contains(stderr, "timed out") {
 		t.Fatalf("exit = %d stderr=%q", code, stderr)
 	}
+	// The timeout must say the link was never approved and give the exact
+	// retry command (HAI-1483).
+	for _, want := range []string{
+		"never approved",
+		"kei connectors connect " + testConnectorID + " --workspace Main --no-browser",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("timeout message missing %q:\n%s", want, stderr)
+		}
+	}
 	if fake.count() < 2 {
 		t.Fatalf("requests = %d, want at least 2 (POST then at least 1 GET)", fake.count())
+	}
+}
+
+// stubConnectorBrowser replaces the connector consent-URL opener with a fake
+// one and records the URLs it was called with. No test opens a real browser.
+func stubConnectorBrowser(t *testing.T, open func(string) error) *[]string {
+	t.Helper()
+	opened := &[]string{}
+	orig := openConnectorConsentURL
+	openConnectorConsentURL = func(authURL string) error {
+		*opened = append(*opened, authURL)
+		return open(authURL)
+	}
+	t.Cleanup(func() { openConnectorConsentURL = orig })
+	return opened
+}
+
+// TestConnectorsConnectReportsBrowserOpenFailureAndKeepsURLVisible: when the
+// browser cannot be opened, connect says so and keeps the URL visible, the
+// way `kei login` does (HAI-1483).
+func TestConnectorsConnectReportsBrowserOpenFailureAndKeepsURLVisible(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch {
+		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"reconnect_required","capabilities":[{"name":"issue.read"}]}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
+			_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.Path, ":connect"):
+			_, _ = w.Write([]byte(`{"status":"connected"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	})
+	store.token = workspaceTestToken()
+	opened := stubConnectorBrowser(t, func(string) error { return errors.New("no graphical session") })
+
+	code, stdout, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if len(*opened) != 1 || (*opened)[0] != "https://auth.example.test/oauth?state=s" {
+		t.Fatalf("browser opener calls = %v", *opened)
+	}
+	for _, want := range []string{
+		"Open this URL in your browser to continue:",
+		"https://auth.example.test/oauth?state=s",
+		"Could not open a browser automatically",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestConnectorsConnectPrintsOneWaitingLineAndStatusOnlyOnChange: the poll
+// loop prints one waiting line, and a status only when it changes from the
+// connector's status before the connect started (HAI-1483). Progress lines
+// go to stderr so stdout stays machine-readable.
+func TestConnectorsConnectPrintsOneWaitingLineAndStatusOnlyOnChange(t *testing.T) {
+	pollCount := 0
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch {
+		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
+			_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"reconnect_required","capabilities":[{"name":"issue.read"}]}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
+			_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.Path, ":connect"):
+			pollCount++
+			switch {
+			case pollCount < 3:
+				_, _ = w.Write([]byte(`{"status":"reconnect_required"}`))
+			case pollCount == 3:
+				_, _ = w.Write([]byte(`{"status":"pending"}`))
+			default:
+				_, _ = w.Write([]byte(`{"status":"connected","scope":"issue:read","account_email":"user@example.com"}`))
+			}
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			http.Error(w, "unexpected", http.StatusNotFound)
+		}
+	})
+	store.token = workspaceTestToken()
+
+	origSleep := connectPollSleep
+	connectPollSleep = func(time.Duration) {}
+	defer func() { connectPollSleep = origSleep }()
+
+	code, stdout, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main", "--no-browser")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if pollCount != 4 {
+		t.Fatalf("poll count = %d, want 4", pollCount)
+	}
+	if n := strings.Count(stderr, "Waiting for you to approve in the browser..."); n != 1 {
+		t.Fatalf("waiting line count = %d, want 1:\n%s", n, stderr)
+	}
+	if strings.Contains(stdout, "Status: reconnect_required") || strings.Contains(stderr, "Status: reconnect_required") {
+		t.Fatalf("repeated the connector's pre-connect status:\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+	if n := strings.Count(stderr, "Status: pending"); n != 1 {
+		t.Fatalf("status-change line count = %d, want 1:\n%s", n, stderr)
+	}
+	if strings.Contains(stderr, "Status: connected") {
+		t.Fatalf("the connected result belongs on stdout, not stderr:\n%s", stderr)
+	}
+	if !strings.Contains(stdout, "Status: connected | Scopes: issue:read | Account: user@example.com") {
+		t.Fatalf("stdout = %q", stdout)
+	}
+}
+
+// TestConnectorsReconnectReportsBrowserOpenFailureAndKeepsURLVisible:
+// reconnect presents the consent URL the way connect and login do (HAI-1483).
+func TestConnectorsReconnectReportsBrowserOpenFailureAndKeepsURLVisible(t *testing.T) {
+	rt := newSecretConsole(t, `{"id":"`+testConnectorID+`","provider":"gmail","status":"failed","credential_source":"oauth","account_model":"shared"}`)
+	rt.authURL = "https://accounts.example.test/o/oauth2/auth?state=s"
+	opened := stubConnectorBrowser(t, func(string) error { return errors.New("no graphical session") })
+
+	code, stdout, stderr := runConnectors(t, rt.server, rt.store, "", "reconnect", testConnectorID, "--workspace", "Main")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if len(*opened) != 1 || (*opened)[0] != rt.authURL {
+		t.Fatalf("browser opener calls = %v", *opened)
+	}
+	for _, want := range []string{
+		"Open this URL in your browser to continue:",
+		rt.authURL,
+		"Could not open a browser automatically",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("stdout missing %q:\n%s", want, stdout)
+		}
 	}
 }
 

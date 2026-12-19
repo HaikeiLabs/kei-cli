@@ -56,6 +56,22 @@ var connectPollInterval = 2 * time.Second
 // OAuth flow in the browser, overridden in tests.
 var connectPollMaxDuration = 10 * time.Minute
 
+// presentConsentURL shows an OAuth consent URL the way `kei login` words its
+// prompt (HAI-1483): always the instruction line and the URL on its own line,
+// even when a browser is opened automatically, so the user knows the link is
+// theirs to open. When the browser cannot be opened, login's fallback message
+// keeps the URL visible with the reason instead of failing silently.
+func presentConsentURL(stdout io.Writer, authURL string, noBrowser bool) {
+	fmt.Fprintln(stdout, "Open this URL in your browser to continue:")
+	fmt.Fprintln(stdout, authURL)
+	if noBrowser {
+		return
+	}
+	if err := openConnectorConsentURL(authURL); err != nil {
+		fmt.Fprintf(stdout, "Could not open a browser automatically; use the URL above. (%v)\n", err)
+	}
+}
+
 type connectorPolicy struct {
 	AllowedActions     []contract.Action `json:"allowed_actions"`
 	AllowedResources   []string          `json:"allowed_resources"`
@@ -559,13 +575,15 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	if startResult.AuthURL == "" {
 		return fail(errors.New("connect response did not include an auth URL or connected status"))
 	}
-	fmt.Fprintf(stdout, "Connect your account for connector %s by approving access at:\n\n  %s\n\n", id, startResult.AuthURL)
-	if !*noBrowser {
-		_ = openConnectorConsentURL(startResult.AuthURL)
-	}
+	fmt.Fprintf(stdout, "Connect your account for connector %s.\n", id)
+	presentConsentURL(stdout, startResult.AuthURL, *noBrowser)
+	fmt.Fprintln(stderr, "Waiting for you to approve in the browser...")
 
 	deadline := time.Now().Add(connectPollMaxDuration)
 	pollPath := "/" + url.PathEscape(id) + ":connect"
+	// The connector's status before the connect started is the baseline: the
+	// user already knows it, so only a change is worth a line (HAI-1483).
+	lastStatus := current.Status
 	for {
 		payload, err := session.do(http.MethodGet, pollPath, nil)
 		if err != nil {
@@ -593,9 +611,19 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 		}
 
 		if time.Now().After(deadline) {
-			return fail(errors.New("timed out waiting for the user to authorize the connection"))
+			retry := fmt.Sprintf("kei connectors connect %s --workspace %s", id, ws.value)
+			if *noBrowser {
+				retry += " --no-browser"
+			}
+			return fail(fmt.Errorf("timed out waiting for you to approve the connection in the browser: the link was never approved. Try again with: %s", retry))
 		}
-		_, _ = fmt.Fprintf(stdout, "Status: %s\n", pollResult.Status)
+		// A status line per poll drowned the one thing the user had to do
+		// (HAI-1483). Print only a change, and on stderr so stdout stays
+		// machine-readable.
+		if pollResult.Status != lastStatus {
+			lastStatus = pollResult.Status
+			_, _ = fmt.Fprintf(stderr, "Status: %s\n", pollResult.Status)
+		}
 		connectPollSleep(connectPollInterval)
 	}
 }
@@ -686,10 +714,8 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		return fail(fmt.Errorf("decode response: %w", err))
 	}
 	if result.AuthURL != "" {
-		fmt.Fprintf(stdout, "Connect the shared account for connector %s by approving access at:\n\n  %s\n\n", id, result.AuthURL)
-		if !*noBrowser {
-			_ = openConnectorConsentURL(result.AuthURL)
-		}
+		fmt.Fprintf(stdout, "Connect the shared account for connector %s.\n", id)
+		presentConsentURL(stdout, result.AuthURL, *noBrowser)
 		return 0
 	}
 	fmt.Fprintf(stdout, "Connector %s is %s (%s).\n", id, connectorState(result.Status), result.Status)
