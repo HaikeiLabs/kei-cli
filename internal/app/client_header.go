@@ -29,6 +29,7 @@ var cliSubcommands = map[string]map[string]bool{
 	"directory-sync":          {"get": true, "set": true, "enable": true, "disable": true, "report": true},
 	"groups":                  {"list": true, "create": true, "members": true},
 	"groups.members":          {"list": true, "add": true, "remove": true},
+	"invitations":             {"list": true, "revoke": true},
 	"harness":                 {"add": true, "list": true, "remove": true, "sync": true},
 	"model-profiles":          {"list": true, "get": true, "create": true, "update": true, "delete": true, "set-default": true, "assign": true, "unassign": true, "assignment": true, "set-agent-default": true, "readiness": true, "test": true},
 	"policies":                {"list": true, "get": true, "create": true, "update": true, "delete": true, "import": true},

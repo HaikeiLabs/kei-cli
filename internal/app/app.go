@@ -190,6 +190,8 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runServicePrincipalsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "agents":
 		return runAgentsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "invitations":
+		return runInvitationsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "groups":
 		return runGroupsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "connectors":
