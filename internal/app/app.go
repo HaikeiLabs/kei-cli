@@ -175,7 +175,7 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 	case "model-profiles":
 		return runModelProfilesCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "credential-store":
-		return runCredentialStoreCommand(args, stdout, stderr, newClient(30*time.Second), &tokenStore{stderr: stderr})
+		return runCredentialStoreCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "directory-sync":
 		return runDirectorySyncCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "diagnostics":

@@ -74,7 +74,7 @@ type patchCredentialStoreRequest struct {
 // The credential store is the organization AIP resource
 // /api/v1/organizations/{org}/credential-store, reached through the console
 // proxy with the CLI bearer. The organization comes from the CLI token. With
-// --workspace, get and put address the workspace's override instead.
+// --workspace, get, put and delete address the workspace's override instead.
 
 var credentialStoreGroup = commandGroup{
 	name: "credential-store",
@@ -82,14 +82,15 @@ var credentialStoreGroup = commandGroup{
 		{name: "get", summary: "Get the credential store configuration"},
 		{name: "put", summary: "Create the credential store, or replace its configuration"},
 		{name: "update", summary: "Update the credential store configuration"},
+		{name: "delete", summary: "Delete a workspace's own credential store"},
 		{name: "status", summary: "Show whether secrets can be delivered in a workspace"},
 	},
 }
 
 // usageCredentialStore is the kei help entry for kei credential-store.
-var usageCredentialStore = registerUsage(usageAreaOther, 90, "kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json]", "manage stored model credentials and their status")
+var usageCredentialStore = registerUsage(usageAreaOther, 90, "kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json] | delete --workspace WORKSPACE [--yes]", "manage stored model credentials and their status")
 
-func runCredentialStoreCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
+func runCredentialStoreCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := credentialStoreGroup.dispatch(args, stdout, stderr)
 	if handled {
 		return code
@@ -98,9 +99,11 @@ func runCredentialStoreCommand(args []string, stdout, stderr io.Writer, client *
 	case "get":
 		return runCredentialStoreGet(rest, stdout, stderr, client, store)
 	case "put":
-		return runCredentialStorePut(rest, stdout, stderr, client, store)
+		return runCredentialStorePut(rest, stdout, stderr, stdin, client, store)
 	case "update":
 		return runCredentialStoreUpdate(rest, stdout, stderr, client, store)
+	case "delete":
+		return runCredentialStoreDelete(rest, stdout, stderr, stdin, client, store)
 	case "status":
 		return runCredentialStoreStatus(rest, stdout, stderr, client, store)
 	default:
@@ -169,12 +172,16 @@ func runCredentialStoreGet(args []string, stdout, stderr io.Writer, client *http
 // runCredentialStorePut creates the credential store, or replaces its backend,
 // backend config and name prefix, with PATCH, all three fields in update_mask
 // and allow_missing=true (AIP-134). The catalog answers 201 when it created
-// the store and 200 when it updated one.
-func runCredentialStorePut(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
+// the store and 200 when it updated one. With --workspace it writes the
+// workspace's own store instead.
+func runCredentialStorePut(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("credential-store", "put", "Create the credential store, or replace its configuration", stdout, stderr)
 	secretBackend := lc.fs.String("secret-backend", "", "secret backend (aws-secrets-manager, azure-key-vault, or gcp-secret-manager)")
 	backendConfigRaw := lc.fs.String("backend-config", "{}", "backend configuration as a JSON object of strings")
 	secretNamePrefix := lc.fs.String("secret-name-prefix", "", secretNamePrefixHelp)
+	workspace := workspaceFlagHelp(lc.fs, "workspace name or ID: write its own store instead of the organization's")
+	yes := lc.fs.Bool("yes", false, "with --workspace: confirm without prompting")
+	jsonOutput := lc.fs.Bool("json", false, "with --workspace: output as JSON (the organization's store is always JSON)")
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -183,16 +190,12 @@ func runCredentialStorePut(args []string, stdout, stderr io.Writer, client *http
 		fmt.Fprintln(stderr, "credential-store put takes no positional arguments")
 		return 2
 	}
-	if !requireFlags(lc.fs, stderr, "secret-backend", "secret-name-prefix") {
+	if blankWorkspace(lc.fs, "credential-store put", *workspace, stderr) || !requireFlags(lc.fs, stderr, "secret-backend", "secret-name-prefix") {
 		return 2
 	}
 	backendConfig, ok := parseBackendConfig("put", *backendConfigRaw, stderr)
 	if !ok {
 		return 2
-	}
-	session, ok := openOrgSession("credential-store put", workspaceSelection{}, stderr, client, store)
-	if !ok {
-		return 1
 	}
 	req := patchCredentialStoreRequest{
 		SecretBackend:    secretBackend,
@@ -200,6 +203,13 @@ func runCredentialStorePut(args []string, stdout, stderr io.Writer, client *http
 		SecretNamePrefix: secretNamePrefix,
 		UpdateMask:       fieldMask{Paths: []string{"secret_backend", "backend_config", "secret_name_prefix"}},
 		AllowMissing:     true,
+	}
+	if *workspace != "" {
+		return putWorkspaceCredentialStore(*workspace, req, *yes, *jsonOutput, stdout, stderr, stdin, client, store)
+	}
+	session, ok := openOrgSession("credential-store put", workspaceSelection{}, stderr, client, store)
+	if !ok {
+		return 1
 	}
 	// allow_missing goes in the query as well as the body so either spelling
 	// of the AIP-134 request field reaches the catalog.
