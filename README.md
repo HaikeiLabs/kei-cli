@@ -318,6 +318,19 @@ kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
 ```
 
+To run a bot as an agent you create, keep this order:
+
+```sh
+kei agents create --name AGENT_NAME --workspace WORKSPACE
+kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
+kei bot credential --installation INSTALLATION_ID --workspace WORKSPACE
+```
+
+For a new bot, use `kei bot init --agent AGENT_ID` in place of the second
+command. Without an agent, `kei bot credential` creates one for the bot. The
+agent must be in the same workspace as the bot: `kei bot agents add` names both
+workspaces when they differ, and changes nothing.
+
 Mark a runtime that runs only during jobs, such as a CI runner, with
 `--ephemeral`. It heartbeats only while a job runs, so the console shows its
 last run instead of a stale heartbeat. `kei bot list` and `kei bot status` show
