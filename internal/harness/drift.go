@@ -111,6 +111,9 @@ func checkFileDrift(f fileHarness, env Env, r Rendered) (Drift, error) {
 			}
 		}
 		missingAllows, missingDenies := f.missingEntries(path, cfg, record.AllowEntries, record.DenyEntries)
+		if f.Kind() == "opencode" {
+			missingAllows, missingDenies = openCodeMissingEntries(path, cfg, record.AllowEntries, record.DenyEntries, true)
+		}
 		missing := map[string]bool{}
 		for _, e := range missingAllows {
 			missing["allow\x00"+e] = true
@@ -249,7 +252,11 @@ func (r DriftReport) WriteText(w io.Writer) {
 			fmt.Fprintf(w, "%s: not synced yet\n", d.Kind)
 			continue
 		case DriftUnsupported:
-			fmt.Fprintf(w, "%s: drift check not supported\n", d.Kind)
+			if d.Kind == "cursor" {
+				fmt.Fprintln(w, "cursor: not supported for these policies")
+			} else {
+				fmt.Fprintf(w, "%s: drift check not supported\n", d.Kind)
+			}
 			continue
 		case DriftInSync:
 			fmt.Fprintf(w, "%s: in sync with bundle %d\n", d.Kind, r.Bundle.Version)

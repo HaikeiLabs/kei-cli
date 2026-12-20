@@ -688,6 +688,14 @@ func checkHarnessDrift(ctx context.Context, config runtimeConfig, kindFilter str
 				fmt.Fprintf(stderr, "harness sync --check: %v\n", err)
 				return 2
 			}
+			if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
+				if kindFilter != "" {
+					fmt.Fprintln(stderr, "harness sync --check: cursor: not supported for these policies")
+					return 2
+				}
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftUnsupported})
+				continue
+			}
 			drift, err := harness.CheckDrift(h, env, rendered)
 			if err != nil {
 				fmt.Fprintf(stderr, "harness sync --check: %s: %v\n", h.Kind(), err)
@@ -877,17 +885,28 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		fmt.Fprintln(stdout, "No harness kinds detected locally; use --harness KIND to sync a specific one.")
 		return 0
 	}
-	var desktopApplied bool
+	var desktopApplied, failed bool
 	for _, h := range harnesses {
 		rendered, err := h.Render(bundle)
 		if err != nil {
-			fmt.Fprintf(stderr, "harness sync: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "harness sync: %s: render_failed\n", h.Kind())
+			failed = true
+			continue
+		}
+		if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
+			if kindFilter != "" {
+				fmt.Fprintln(stderr, "harness sync: cursor: not_supported_for_policies")
+				failed = true
+			} else {
+				fmt.Fprintln(stdout, "cursor: not supported for these policies")
+			}
+			continue
 		}
 		result, err := h.Apply(ctx, rendered, harness.ApplyOpts{Env: env, DryRun: dryRun, NoHook: noHook, Out: stdout, Now: now()})
 		if err != nil {
-			fmt.Fprintf(stderr, "harness sync: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "harness sync: %s: apply_failed\n", h.Kind())
+			failed = true
+			continue
 		}
 		if result.Skipped {
 			printLines(stdout, result.Notes)
@@ -906,8 +925,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 			// successful local sync against the installation instead.
 			if registered := findRegisteredHarness(bundle, h.Kind()); registered != nil {
 				if err := reportHarnessSync(ctx, client, config, *registered, bundle, payload, now()); err != nil {
-					fmt.Fprintf(stderr, "harness sync: report sync for %s: %v\n", registered.AgentID, err)
-					return 1
+					fmt.Fprintf(stderr, "harness sync: %s: report_failed\n", h.Kind())
+					failed = true
+					continue
 				}
 				// HAI-641: the skills inventory is advisory. Until the catalog
 				// accepts installed_skills, a 400/404 only warns.
@@ -915,8 +935,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 					fmt.Fprintf(stderr, "harness sync: report installed skills for %s: %v\n", registered.AgentID, err)
 				}
 			} else if err := reportDesktopHarnessSync(ctx, client, config, h.Kind(), bundle, payload, now()); err != nil {
-				fmt.Fprintf(stderr, "harness sync: report desktop sync for %s: %v\n", h.Kind(), err)
-				return 1
+				fmt.Fprintf(stderr, "harness sync: %s: report_failed\n", h.Kind())
+				failed = true
+				continue
 			}
 		}
 		printLines(stdout, result.Notes)
@@ -934,6 +955,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 	// kei skills install exits non-zero on it.
 	if err := installOrgSkills(ctx, config, bundle, harnesses, dryRun, true, stdout, stderr, env, now()); err != nil {
 		fmt.Fprintf(stderr, "harness sync: skills not installed: %v (retry with kei skills install)\n", err)
+	}
+	if failed {
+		return 1
 	}
 	return 0
 }

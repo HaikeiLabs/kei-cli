@@ -77,6 +77,12 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		inputs[path] = cfg
 		if previous, ok := prior.Files[path]; ok {
 			reapplied += countReapplied(f, path, cfg, previous, r)
+			if f.Kind() == "opencode" && len(previous.OpenCodeOverrides) > 0 {
+				cfg, err = restoreOpenCodeOverrides(cfg, previous.OpenCodeOverrides)
+				if err != nil {
+					return Result{}, err
+				}
+			}
 			if len(cfg) > 0 {
 				cfg, err = f.removeManaged(cfg, previous.AllowEntries, previous.DenyEntries)
 				if err != nil {
@@ -89,7 +95,18 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	outputs := map[string][]byte{}
 	allows := map[string][]string{}
 	denies := map[string][]string{}
+	overrides := map[string]map[string]*string{}
+	var changedOpenCode []string
 	for path, cfg := range stripped {
+		if f.Kind() == "opencode" && !isOpenCodePlugin(path) {
+			overrides[path] = openCodeOverrides(cfg, r.Denies)
+			for pattern, previous := range openCodeOverrides(inputs[path], r.Denies) {
+				if previous != nil {
+					_, pattern, _ = strings.Cut(pattern, "\x00")
+					changedOpenCode = append(changedOpenCode, pattern)
+				}
+			}
+		}
 		out, allowed, denied, err := f.renderFile(path, cfg, r)
 		if err != nil {
 			return Result{}, err
@@ -132,7 +149,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		cfg, managed := inputs[path], outputs[path]
 		if _, target := allows[path]; target {
 			digest := sha256.Sum256(managed)
-			ledger.Files[path] = fileLedger{Hash: hex.EncodeToString(digest[:]), Content: managed, AllowEntries: allows[path], DenyEntries: denies[path]}
+			ledger.Files[path] = fileLedger{Hash: hex.EncodeToString(digest[:]), Content: managed, AllowEntries: allows[path], DenyEntries: denies[path], OpenCodeOverrides: overrides[path]}
 		}
 		if bytes.Equal(cfg, managed) {
 			continue
@@ -159,6 +176,14 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	}
 	if err := pruneFileBackups(managedFiles, planned, opts.DryRun, opts.Out); err != nil {
 		return Result{}, fmt.Errorf("remove earlier Kei backups: %w", err)
+	}
+	sort.Strings(changedOpenCode)
+	for _, pattern := range changedOpenCode {
+		if opts.DryRun {
+			fmt.Fprintf(opts.Out, "OpenCode: would change local rule %s to deny\n", pattern)
+		} else {
+			fmt.Fprintf(opts.Out, "OpenCode: changed local rule %s to deny\n", pattern)
+		}
 	}
 	var result Result
 	if reapplied > 0 {

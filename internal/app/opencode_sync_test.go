@@ -2,7 +2,10 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -154,7 +157,7 @@ func TestHarnessSyncOpencodeWritesRulesIntoLoadedConfig(t *testing.T) {
 }
 
 // A user config that cannot be parsed is left alone, and the error names it.
-func TestHarnessSyncOpencodeNamesUnparsableConfig(t *testing.T) {
+func TestHarnessSyncOpencodeReportsUnparsableConfig(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "home", ".config", "opencode", "opencode.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -167,10 +170,105 @@ func TestHarnessSyncOpencodeNamesUnparsableConfig(t *testing.T) {
 	server := opencodeSyncServer(t)
 	var stdout, stderr bytes.Buffer
 	code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: server.URL, RuntimeToken: "t"}, "opencode", false, false, &stdout, &stderr, server.Client(), harness.Default, env, time.Now)
-	if code == 0 || !strings.Contains(stderr.String(), path) {
-		t.Fatalf("exit=%d, want a failure naming %s; stderr=%q", code, path, stderr.String())
+	if code == 0 || !strings.Contains(stderr.String(), "harness sync: opencode: apply_failed") {
+		t.Fatalf("exit=%d, want stable OpenCode failure; stderr=%q", code, stderr.String())
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{"model": ` {
 		t.Fatalf("unparsable config was rewritten: %q", data)
+	}
+}
+
+func TestSyncSkipsUnsupportedCursorAndChecksOpenCode(t *testing.T) {
+	root := t.TempDir()
+	ocDir := filepath.Join(root, ".config", "opencode")
+	dotDir := filepath.Join(root, "dotfiles")
+	for _, p := range []string{ocDir, dotDir, filepath.Join(root, ".cursor")} {
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(dotDir, "opencode.json")
+	if err := os.WriteFile(target, []byte("{ // synthetic\n \"permission\":{\"bash\":{\"helm upgrade\":\"allow\",\"helm upgrade *\":\"allow\",\"helm *\":\"allow\"}},\"unusual\":true}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(ocDir, "opencode.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.Env{Home: root, Getenv: func(string) string { return "" }, Getwd: func() (string, error) { return root, nil }}
+	body := `{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":1,"policy_revision":1,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","harnesses":[],"policy_set":{"policies":[{"id":"p1","src_pattern":"*","dst_pattern":"shell:helm upgrade","effect":"deny","enabled":true},{"id":"p2","src_pattern":"*","dst_pattern":"shell:echo kei-e2e-deny","effect":"deny","enabled":true}]}}`
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		data := body
+		if r.URL.Path == "/api/v1/runtime/whoami" {
+			data = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	cfg := runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}
+	var out, errout bytes.Buffer
+	code := syncHarnessBundle(t.Context(), cfg, "", false, false, &out, &errout, client, harness.Default, env, time.Now)
+	if code != 0 || !strings.Contains(out.String(), "cursor: not supported for these policies") {
+		t.Errorf("sync exit=%d out=%s err=%s", code, out.String(), errout.String())
+	}
+	if !strings.Contains(out.String(), "OpenCode: changed local rule helm upgrade to deny") {
+		t.Errorf("local change not named: %s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, ".cursor", "cli-config.json")); !os.IsNotExist(err) {
+		t.Errorf("unsupported Cursor wrote a config: %v", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"echo kei-e2e-deny": "deny"`) {
+		t.Errorf("new deny not written through symlink: %s", data)
+	}
+	out.Reset()
+	errout.Reset()
+	code = checkHarnessDrift(t.Context(), cfg, "", false, &out, &errout, client, harness.Default, env, time.Now)
+	if code != 0 || !strings.Contains(out.String(), "opencode: in sync") || !strings.Contains(out.String(), "cursor: not supported for these policies") {
+		t.Errorf("check exit=%d out=%s err=%s", code, out.String(), errout.String())
+	}
+	out.Reset()
+	errout.Reset()
+	if code := syncHarnessBundle(t.Context(), cfg, "cursor", false, false, &out, &errout, client, harness.Default, env, time.Now); code == 0 || !strings.Contains(errout.String(), "cursor: not_supported_for_policies") {
+		t.Errorf("explicit cursor sync exit=%d stderr=%s", code, errout.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, ".cursor", "cli-config.json")); !os.IsNotExist(err) {
+		t.Errorf("explicit unsupported Cursor wrote config: %v", err)
+	}
+}
+
+type failingSyntheticHarness struct{ harness.Harness }
+
+func (f failingSyntheticHarness) Kind() string            { return "synthetic_failure" }
+func (f failingSyntheticHarness) Detect(harness.Env) bool { return true }
+func (f failingSyntheticHarness) Apply(context.Context, harness.Rendered, harness.ApplyOpts) (harness.Result, error) {
+	return harness.Result{}, errors.New("sensitive synthetic detail")
+}
+
+func TestSyncContinuesAfterHarnessFailure(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+	opencode, _ := harness.Default.Get("opencode")
+	registry := harness.NewRegistry(failingSyntheticHarness{opencode}, opencode)
+	body := `{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":1,"policy_revision":1,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","harnesses":[],"policy_set":{"policies":[]}}`
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		b := body
+		if r.URL.Path == "/api/v1/runtime/whoami" {
+			b = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(b))}, nil
+	})}
+	var out, stderr bytes.Buffer
+	code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}, "", false, false, &out, &stderr, client, registry, env, time.Now)
+	if code != 1 || !strings.Contains(stderr.String(), "harness sync: synthetic_failure: apply_failed") || strings.Contains(stderr.String(), "sensitive synthetic detail") {
+		t.Errorf("exit=%d stderr=%q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "opencode", "opencode.json")); err != nil {
+		t.Errorf("later tool was not synced: %v", err)
 	}
 }

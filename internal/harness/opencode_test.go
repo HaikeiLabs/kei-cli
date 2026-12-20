@@ -2,11 +2,13 @@ package harness
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	policybundle "github.com/HaikeiLabs/kei-connector-contracts/bundle"
 )
@@ -388,5 +390,170 @@ func TestOpenCodeImportRulesDefaultsToEnvConfigDir(t *testing.T) {
 	}
 	if len(got) != 2 || got["shell:git "].Effect != "permit" || got["tool:webfetch"].Effect != "deny" {
 		t.Fatalf("rules = %+v", rules)
+	}
+}
+
+func TestOpenCodeDenyOverridesAndOutranksLocalRules(t *testing.T) {
+	cfg := []byte(`{"permission":{"bash":{"helm upgrade":"allow","helm upgrade *":"ask","helm *":"allow","echo safe":"deny"}}}`)
+	got, err := mergeOpenCodePermissions(cfg, []string{"echo safe"}, []string{"helm upgrade", "echo kei-e2e-deny"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(got)
+	for _, want := range []string{`"helm upgrade": "deny"`, `"helm upgrade *": "deny"`, `"echo kei-e2e-deny": "deny"`, `"echo safe": "deny"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s in %s", want, s)
+		}
+	}
+	if strings.Index(s, `"helm *"`) > strings.Index(s, `"helm upgrade *"`) {
+		t.Errorf("broad rule overrides deny: %s", s)
+	}
+}
+
+func TestOpenCodeRestoresOverriddenRulesWhenPolicyRemoved(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(`{"permission":{"webfetch":"deny","bash":{"helm upgrade":"ask","helm upgrade *":"allow","helm *":"allow"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	var out bytes.Buffer
+	apply := func(r Rendered) {
+		t.Helper()
+		if _, err := (openCode{}).Apply(context.Background(), r, ApplyOpts{Env: env, Out: &out, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(Rendered{BundleVersion: 1, Denies: []string{"helm upgrade"}})
+	first, _ := os.ReadFile(cfg)
+	apply(Rendered{BundleVersion: 1, Denies: []string{"helm upgrade"}})
+	again, _ := os.ReadFile(cfg)
+	if !bytes.Equal(first, again) {
+		t.Errorf("repeat sync changed config: %s", again)
+	}
+	apply(Rendered{BundleVersion: 2})
+	got, _ := os.ReadFile(cfg)
+	for _, want := range []string{`"helm upgrade": "ask"`, `"helm upgrade *": "allow"`} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("missing restored %s: %s", want, got)
+		}
+	}
+}
+
+func TestOpenCodeLocalDenialDoesNotCauseDriftForKeiAllow(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(`{"permission":{"bash":{"git status":"ask"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	r := Rendered{BundleVersion: 1, Allows: []string{"git status"}}
+	if _, err := (openCode{}).Apply(context.Background(), r, ApplyOpts{Env: env, Out: &bytes.Buffer{}, Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	drift, err := CheckDrift(openCode{}, env, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if drift.Status != DriftInSync {
+		t.Fatalf("local restriction must remain in sync: %+v", drift)
+	}
+	got, _ := os.ReadFile(cfg)
+	if strings.Contains(string(got), `"git status *": "allow"`) {
+		t.Fatalf("wildcard weakens local ask: %s", got)
+	}
+}
+
+func TestOpenCodeNonShellDenyWinsAndRestores(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(cfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(`{"permission":{"skill":{"demo":"allow","*":"allow"},"external_directory":{"/tmp/demo":"ask","*":"allow"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	apply := func(r Rendered) {
+		t.Helper()
+		if _, err := (openCode{}).Apply(context.Background(), r, ApplyOpts{Env: env, Out: &bytes.Buffer{}, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(Rendered{BundleVersion: 1, Denies: []string{"Skill(demo)", "path:/tmp/demo"}})
+	data, _ := os.ReadFile(cfg)
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	p := doc["permission"].(map[string]any)
+	if p["skill"].(map[string]any)["demo"] != "deny" || p["external_directory"].(map[string]any)["/tmp/demo"] != "deny" {
+		t.Errorf("denies not applied: %s", data)
+	}
+	apply(Rendered{BundleVersion: 2})
+	data, _ = os.ReadFile(cfg)
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	p = doc["permission"].(map[string]any)
+	if p["skill"].(map[string]any)["demo"] != "allow" || p["external_directory"].(map[string]any)["/tmp/demo"] != "ask" {
+		t.Errorf("local rules not restored: %s", data)
+	}
+}
+
+func TestOpenCodeRemovesNewDenyAndWildcardWhenPolicyRemoved(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	apply := func(r Rendered) {
+		t.Helper()
+		if _, err := (openCode{}).Apply(context.Background(), r, ApplyOpts{Env: env, Out: &bytes.Buffer{}, Now: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(Rendered{BundleVersion: 1, Denies: []string{"newcmd"}})
+	apply(Rendered{BundleVersion: 2})
+	data, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "newcmd") {
+		t.Fatalf("removed policy left entries: %s", data)
+	}
+}
+
+func TestOpenCodeCatchAllDenyOverridesAllow(t *testing.T) {
+	cfg := []byte(`{"permission":{"bash":{"*":"allow","ls":"allow"}}}`)
+	got, err := mergeOpenCodePermissions(cfg, nil, []string{"*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(got)
+	if !strings.Contains(s, `"*": "deny"`) || strings.Index(s, `"*": "deny"`) < strings.Index(s, `"ls": "allow"`) {
+		t.Fatalf("catch-all deny did not win: %s", s)
+	}
+}
+
+func TestOpenCodeAllowDoesNotOverrideBroadLocalDeny(t *testing.T) {
+	cfg := []byte(`{"permission":{"bash":{"helm *":"deny"}}}`)
+	got, err := mergeOpenCodePermissions(cfg, []string{"helm upgrade"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if i, j := strings.Index(string(got), `"helm upgrade *": "allow"`), strings.Index(string(got), `"helm *": "deny"`); i >= 0 && i > j {
+		t.Fatalf("Kei allow overrode local deny: %s", got)
+	}
+}
+
+func TestOpenCodeScalarPermissionIsPreserved(t *testing.T) {
+	cfg := []byte(`{"permission":"deny"}`)
+	got, err := mergeOpenCodePermissions(cfg, []string{"helm upgrade"}, nil)
+	if err == nil && !strings.Contains(string(got), `"*": "deny"`) {
+		t.Fatalf("lost local deny: %s", got)
 	}
 }

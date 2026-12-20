@@ -321,6 +321,10 @@ func opencodePresent(cfg []byte) map[string]bool {
 }
 
 func (openCode) missingEntries(path string, cfg []byte, allows, denies []string) ([]string, []string) {
+	return openCodeMissingEntries(path, cfg, allows, denies, false)
+}
+
+func openCodeMissingEntries(path string, cfg []byte, allows, denies []string, strict bool) ([]string, []string) {
 	if isOpenCodePlugin(path) {
 		return nil, nil
 	}
@@ -334,18 +338,23 @@ func (openCode) missingEntries(path string, cfg []byte, allows, denies []string)
 	cfg, _ = jsoncToJSON(cfg)
 	_ = json.Unmarshal(cfg, &root)
 	inForce := func(entry, decision string) bool {
+		matches := func(value any) bool {
+			return value == decision || (!strict && decision == "allow" && (value == "deny" || value == "ask"))
+		}
 		switch {
 		case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
-			return root.Permission.Skill[strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")] == decision
+			return matches(root.Permission.Skill[strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")])
 		case strings.HasPrefix(entry, "path:"):
-			return root.Permission.External[strings.TrimPrefix(entry, "path:")] == decision
+			return matches(root.Permission.External[strings.TrimPrefix(entry, "path:")])
 		case entry == "*":
-			// Never written; see mergeOpenCodePermissions.
-			return true
+			if decision == "allow" {
+				return true
+			}
+			return matches(root.Permission.Bash[entry])
 		default:
 			// The ledger tracks the bare prefix; its "prefix *" twin is
 			// written alongside it but may be the user's own key.
-			return root.Permission.Bash[entry] == decision
+			return matches(root.Permission.Bash[entry])
 		}
 	}
 	var missingAllows, missingDenies []string
@@ -375,51 +384,86 @@ func mergeOpenCodePermissions(cfg []byte, allows, denies []string) ([]byte, erro
 	permission, _ := root.get("permission")
 	permObj, ok := permission.(*orderedObject)
 	if !ok {
+		if permission != nil {
+			return nil, fmt.Errorf("OpenCode permission is not an object")
+		}
 		permObj = &orderedObject{values: map[string]any{}}
 	}
 	bash, _ := permObj.get("bash")
 	bashObj, ok := bash.(*orderedObject)
 	if !ok {
 		bashObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := bash.(string); ok {
+			bashObj.set("*", mode)
+		}
 	}
 	skill, _ := permObj.get("skill")
 	skillObj, ok := skill.(*orderedObject)
 	if !ok {
 		skillObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := skill.(string); ok {
+			skillObj.set("*", mode)
+		}
 	}
 	external, _ := permObj.get("external_directory")
 	externalObj, ok := external.(*orderedObject)
 	if !ok {
 		externalObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := external.(string); ok {
+			externalObj.set("*", mode)
+		}
+	}
+	insertAllow := func(obj *orderedObject, key string) {
+		if _, exists := obj.get(key); exists {
+			return
+		}
+		if len(obj.keys) == 0 {
+			obj.set(key, "allow")
+		} else {
+			obj.setBefore(key, obj.keys[0], "allow")
+		}
 	}
 	apply := func(entry, decision string) {
 		switch {
 		case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
 			name := strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")
-			if _, exists := skillObj.get(name); !exists {
+			if decision == "deny" {
+				skillObj.delete(name)
 				skillObj.set(name, decision)
+			} else {
+				insertAllow(skillObj, name)
 			}
 		case strings.HasPrefix(entry, "path:"):
 			pattern := strings.TrimPrefix(entry, "path:")
-			if _, exists := externalObj.get(pattern); !exists {
+			if decision == "deny" {
+				externalObj.delete(pattern)
 				externalObj.set(pattern, decision)
+			} else {
+				insertAllow(externalObj, pattern)
 			}
 		default:
 			if entry == "*" {
-				// Never write a "*" catch-all key: unmatched commands fall
-				// back to OpenCode's native permission mode, and any
-				// user-defined "*" key is left untouched.
+				if decision == "deny" {
+					bashObj.delete(entry)
+					bashObj.set(entry, "deny")
+				}
 				return
 			}
-			// The bare prefix goes directly before its "prefix *" twin. The
-			// ledger tracks only the bare prefix, so a re-sync strips it but
-			// keeps the twin; restoring it in place keeps the file unchanged
-			// (HAI-508).
+			if decision == "deny" {
+				// OpenCode takes the last matching rule, so move both patterns
+				// after user rules, even when they already exist.
+				for _, pattern := range []string{entry, entry + " *"} {
+					bashObj.delete(pattern)
+					bashObj.set(pattern, "deny")
+				}
+				return
+			}
+			if value, exists := bashObj.get(entry); exists && value != "allow" {
+				return
+			}
+			insertAllow(bashObj, entry+" *")
 			if _, exists := bashObj.get(entry); !exists {
 				bashObj.setBefore(entry, entry+" *", decision)
-			}
-			if _, exists := bashObj.get(entry + " *"); !exists {
-				bashObj.set(entry+" *", decision)
 			}
 		}
 	}
@@ -478,6 +522,87 @@ func (openCode) removeManaged(config []byte, allows, denies []string) ([]byte, e
 	}
 	permObj.set("bash", bashObj)
 	root.set("permission", permObj)
+	return marshalOrdered(root, "  ")
+}
+
+// openCodeOverrides records the decisions replaced by Kei denies. A nil
+// value records an absent entry so it can be removed when the policy goes away.
+func openCodeOverrides(cfg []byte, denies []string) map[string]*string {
+	plain, _ := jsoncToJSON(cfg)
+	if len(bytes.TrimSpace(plain)) == 0 {
+		plain = []byte("{}")
+	}
+	var root struct {
+		Permission map[string]json.RawMessage `json:"permission"`
+	}
+	if json.Unmarshal(plain, &root) != nil {
+		return nil
+	}
+	result := map[string]*string{}
+	for _, entry := range denies {
+		section, patterns := "bash", []string{entry, entry + " *"}
+		switch {
+		case entry == "*":
+			patterns = []string{entry}
+		case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
+			section, patterns = "skill", []string{strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")}
+		case strings.HasPrefix(entry, "path:"):
+			section, patterns = "external_directory", []string{strings.TrimPrefix(entry, "path:")}
+		}
+		var entries map[string]json.RawMessage
+		_ = json.Unmarshal(root.Permission[section], &entries)
+		for _, pattern := range patterns {
+			key := section + "\x00" + pattern
+			if value, ok := entries[pattern]; ok {
+				if string(value) != `"deny"` {
+					v := string(value)
+					result[key] = &v
+				}
+			} else {
+				result[key] = nil
+			}
+		}
+	}
+	return result
+}
+
+func restoreOpenCodeOverrides(cfg []byte, overrides map[string]*string) ([]byte, error) {
+	if len(bytes.TrimSpace(cfg)) == 0 {
+		return cfg, nil
+	}
+	plain, _ := jsoncToJSON(cfg)
+	root, err := parseTopLevel(plain, map[string]bool{"permission": true})
+	if err != nil {
+		return nil, err
+	}
+	perm, _ := root.get("permission")
+	p, ok := perm.(*orderedObject)
+	if !ok {
+		return cfg, nil
+	}
+	for key, previous := range overrides {
+		section, pattern, ok := strings.Cut(key, "\x00")
+		if !ok {
+			continue
+		}
+		value, _ := p.get(section)
+		obj, ok := value.(*orderedObject)
+		if !ok {
+			continue
+		}
+		if current, ok := obj.get(pattern); !ok || current != "deny" {
+			continue
+		}
+		if previous == nil {
+			obj.delete(pattern)
+		} else {
+			value, err := parseOrdered([]byte(*previous))
+			if err != nil {
+				return nil, err
+			}
+			obj.set(pattern, value)
+		}
+	}
 	return marshalOrdered(root, "  ")
 }
 

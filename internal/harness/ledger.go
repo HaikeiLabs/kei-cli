@@ -24,10 +24,11 @@ type syncLedger struct {
 	Skills map[string]skillLedger `json:"skills,omitempty"`
 }
 type fileLedger struct {
-	Hash         string   `json:"hash"`
-	Content      []byte   `json:"content"`
-	AllowEntries []string `json:"allow_entries,omitempty"`
-	DenyEntries  []string `json:"deny_entries,omitempty"`
+	Hash              string             `json:"hash"`
+	Content           []byte             `json:"content"`
+	AllowEntries      []string           `json:"allow_entries,omitempty"`
+	DenyEntries       []string           `json:"deny_entries,omitempty"`
+	OpenCodeOverrides map[string]*string `json:"opencode_overrides,omitempty"`
 }
 
 func ledgerPath(env Env, id string) string {
@@ -92,6 +93,7 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 		if err != nil {
 			return w.rollback(err)
 		}
+		original := cfg
 		var cleaned []byte
 		if r.ownsFile(target) {
 			if !bytes.Contains(cfg, []byte("managed by kei harness sync")) {
@@ -101,6 +103,12 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 				return w.rollback(err)
 			}
 			continue
+		}
+		if ledger.Kind == "opencode" && len(record.OpenCodeOverrides) > 0 {
+			cfg, err = restoreOpenCodeOverrides(cfg, record.OpenCodeOverrides)
+			if err != nil {
+				return w.rollback(err)
+			}
 		}
 		cleaned, err = r.fileHarnessFor(ledger.Kind).removeManaged(cfg, record.AllowEntries, record.DenyEntries)
 		if err != nil {
@@ -112,7 +120,7 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 				return w.rollback(err)
 			}
 		}
-		if bytes.Equal(cfg, cleaned) {
+		if bytes.Equal(original, cleaned) {
 			continue
 		}
 		if err := w.write(target, cleaned); err != nil {

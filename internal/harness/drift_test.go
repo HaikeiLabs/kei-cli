@@ -224,3 +224,15 @@ func TestDriftReportTextNamesEntriesAndRemedy(t *testing.T) {
 		}
 	}
 }
+
+func TestSupportedDesktopHarnessesInSyncAfterSync(t *testing.T) {
+	for _, h := range []Harness{claudeCode{}, codex{}, openCode{}} {
+		t.Run(h.Kind(), func(t *testing.T) {
+			env := hermeticEnv(t.TempDir(), nil)
+			r, _ := syncWith(t, h, env, driftBundle(1, driftPolicies))
+			if d := checkDrift(t, h, env, r); d.Status != DriftInSync {
+				t.Fatalf("after sync: %+v", d)
+			}
+		})
+	}
+}
