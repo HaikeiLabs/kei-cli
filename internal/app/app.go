@@ -317,6 +317,7 @@ var accessGroup = commandGroup{
 	name: "access",
 	commands: []groupCommand{
 		{name: "grant", summary: "Manage time-bound access grants"},
+		{name: "request", summary: "Decide requests for time-bound access"},
 	},
 }
 
@@ -328,6 +329,8 @@ func runAccessCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 	switch sub {
 	case "grant":
 		return runAccessGrantCommand(rest, stdout, stderr, stdin, client, store)
+	case "request":
+		return runAccessRequestCommand(rest, stdout, stderr, stdin, client, store)
 	default:
 		panic("unexpected subcommand: " + sub)
 	}

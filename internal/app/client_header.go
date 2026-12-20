@@ -17,6 +17,8 @@ const clientHeaderName = "X-Kei-Client"
 // real subcommand words are followed, so arguments, flags, paths and values
 // never become part of the header.
 var cliSubcommands = map[string]map[string]bool{
+	"access":                  {"request": true},
+	"access.request":          {"list": true, "get": true, "approve": true, "deny": true},
 	"audit":                   {"keys": true, "decrypt": true},
 	"audit.keys":              {"create": true, "list": true, "disable": true},
 	"bot":                     {"list": true, "init": true, "agents": true, "status": true, "delete": true, "credential": true, "bind": true, "connections": true},
