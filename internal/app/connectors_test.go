@@ -1095,11 +1095,15 @@ func TestConnectorsConnectTimeout(t *testing.T) {
 	// The duration reflects the configured wait, stubbed short for speed.
 	for _, want := range []string{
 		"Kei saw no approval within",
-		"kei connectors connect " + testConnectorID + " --workspace Main --no-browser",
+		"To try again, run:",
+		"\n  kei connectors connect " + testConnectorID + " --workspace Main --no-browser\n",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("timeout message missing %q:\n%s", want, stderr)
 		}
+	}
+	if strings.Contains(stderr, "connectors get") {
+		t.Fatalf("timeout message must not name connectors get:\n%s", stderr)
 	}
 	if fake.count() < 2 {
 		t.Fatalf("requests = %d, want at least 2 (POST then at least 1 GET)", fake.count())
@@ -1284,30 +1288,30 @@ func TestConnectorsConnectTimeoutRetryCommandIsPasteable(t *testing.T) {
 		{
 			name:       "server default workspace omits the flag",
 			args:       []string{"connect", testConnectorID, "--no-browser"},
-			wantRetry:  "Try again with: kei connectors connect " + testConnectorID + " --no-browser",
+			wantRetry:  "\n  kei connectors connect " + testConnectorID + " --no-browser\n",
 			wantAbsent: "--workspace",
 		},
 		{
 			name:       "saved workspace omits the flag",
 			args:       []string{"connect", testConnectorID, "--no-browser"},
 			savedName:  "Main",
-			wantRetry:  "Try again with: kei connectors connect " + testConnectorID + " --no-browser",
+			wantRetry:  "\n  kei connectors connect " + testConnectorID + " --no-browser\n",
 			wantAbsent: "--workspace",
 		},
 		{
 			name:      "workspace name with spaces is quoted",
 			args:      []string{"connect", testConnectorID, "--workspace", "My Team", "--no-browser"},
-			wantRetry: "Try again with: kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser",
+			wantRetry: "\n  kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser\n",
 		},
 		{
 			name:      "workspace name with a quote is quoted",
 			args:      []string{"connect", testConnectorID, "--workspace", "O'Brien", "--no-browser"},
-			wantRetry: "Try again with: kei connectors connect " + testConnectorID + ` --workspace 'O'\''Brien' --no-browser`,
+			wantRetry: "\n  kei connectors connect " + testConnectorID + " --workspace 'O'\\''Brien' --no-browser\n",
 		},
 		{
 			name:      "plain workspace name stays bare",
 			args:      []string{"connect", testConnectorID, "--workspace", "Main", "--no-browser"},
-			wantRetry: "Try again with: kei connectors connect " + testConnectorID + " --workspace Main --no-browser",
+			wantRetry: "\n  kei connectors connect " + testConnectorID + " --workspace Main --no-browser\n",
 		},
 	}
 	for _, tc := range cases {
@@ -1417,17 +1421,20 @@ func runInterruptedConnect(t *testing.T, server *httptest.Server, store *memoryC
 	if elapsed > 2*time.Second {
 		t.Fatalf("interrupt took %s, want under 2s", elapsed)
 	}
+	retryLine := "\n  kei connectors connect " + testConnectorID + " --no-browser\n"
 	for _, want := range []string{
 		"stopped before Kei saw your approval",
-		"If you already approved, check with: kei connectors get " + testConnectorID,
-		"Otherwise try again with: kei connectors connect " + testConnectorID,
+		"To check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.",
+		retryLine,
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
 	}
-	if strings.Contains(stderr, "context canceled") {
-		t.Fatalf("stderr leaks the raw context error:\n%s", stderr)
+	for _, notWant := range []string{"connectors get", "context canceled"} {
+		if strings.Contains(stderr, notWant) {
+			t.Fatalf("stderr must not contain %q:\n%s", notWant, stderr)
+		}
 	}
 	return code, stderr
 }
@@ -1482,13 +1489,16 @@ func TestConnectorsConnectHungPollTimeoutGetsRetryCommand(t *testing.T) {
 		t.Fatalf("timed-out poll took %s, want under 2s", elapsed)
 	}
 	for _, want := range []string{
-		"Kei could not confirm the approval",
-		"If you already approved, check with: kei connectors get " + testConnectorID,
-		"Otherwise try again with: kei connectors connect " + testConnectorID,
+		"Kei could not confirm your approval",
+		"To check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.",
+		"\n  kei connectors connect " + testConnectorID + " --no-browser\n",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
+	}
+	if strings.Contains(stderr, "connectors get") {
+		t.Fatalf("stderr must not name connectors get:\n%s", stderr)
 	}
 }
 
@@ -1529,14 +1539,18 @@ func TestConnectorsConnectFailedPollKeepsStatusMessageFirst(t *testing.T) {
 			if !strings.Contains(stderr, tc.message) {
 				t.Fatalf("stderr missing the console's own message %q:\n%s", tc.message, stderr)
 			}
-			if !strings.Contains(stderr, "Kei could not confirm the approval") {
+			if !strings.Contains(stderr, "Kei could not confirm your approval") {
 				t.Fatalf("stderr missing the approval-uncertain wording:\n%s", stderr)
 			}
-			if !strings.Contains(stderr, "check with: kei connectors get "+testConnectorID) {
-				t.Fatalf("stderr missing the check command:\n%s", stderr)
+			if strings.Contains(stderr, "connectors get") {
+				t.Fatalf("stderr must not name connectors get:\n%s", stderr)
 			}
-			if before, retryAt := strings.Index(stderr, tc.message), strings.Index(stderr, "Otherwise try again with:"); before < 0 || retryAt < 0 || before > retryAt {
-				t.Fatalf("the console's own message must come before the retry hint:\n%s", stderr)
+			retryLine := "\n  kei connectors connect " + testConnectorID + " --no-browser\n"
+			if !strings.Contains(stderr, retryLine) {
+				t.Fatalf("the retry command must be a whole line:\n%s", stderr)
+			}
+			if before, retryAt := strings.Index(stderr, tc.message), strings.Index(stderr, retryLine); before < 0 || retryAt < 0 || before > retryAt {
+				t.Fatalf("the console's own message must come before the retry command:\n%s", stderr)
 			}
 		})
 	}
@@ -1558,12 +1572,15 @@ func TestConnectorsConnectInterruptHintOnSignal(t *testing.T) {
 	}
 	for _, want := range []string{
 		"stopped before Kei saw your approval",
-		"If you already approved, check with: kei connectors get " + testConnectorID + " --workspace 'My Team'",
-		"Otherwise try again with: kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser",
+		"To check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.",
+		"\n  kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser\n",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
+	}
+	if strings.Contains(stderr, "connectors get") {
+		t.Fatalf("stderr must not name connectors get:\n%s", stderr)
 	}
 }
 
@@ -1589,12 +1606,15 @@ func TestConnectorsConnectHandlesSIGTERM(t *testing.T) {
 	}
 	for _, want := range []string{
 		"stopped before Kei saw your approval",
-		"If you already approved, check with: kei connectors get " + testConnectorID,
-		"Otherwise try again with: kei connectors connect " + testConnectorID,
+		"To check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.",
+		"\n  kei connectors connect " + testConnectorID + " --no-browser\n",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
+	}
+	if strings.Contains(stderr, "connectors get") {
+		t.Fatalf("stderr must not name connectors get:\n%s", stderr)
 	}
 }
 

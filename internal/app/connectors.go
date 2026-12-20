@@ -110,19 +110,6 @@ func connectRetryCommand(id, workspace string, workspaceSet, noBrowser bool) str
 	return retry
 }
 
-// connectCheckCommand builds the command that shows whether the user's own
-// approval actually landed: `kei connectors get` prints the connector's
-// State (connected / needs reconnect). Workspace handling mirrors
-// connectRetryCommand: the flag only when the user passed it, quoted when a
-// shell would treat it specially (HAI-1483).
-func connectCheckCommand(id, workspace string, workspaceSet bool) string {
-	check := "kei connectors get " + id
-	if workspaceSet && workspace != "" {
-		check += " --workspace " + shellQuoteArgument(workspace)
-	}
-	return check
-}
-
 // connectPollInterval is the delay between connection-status polls, overridden
 // in tests.
 var connectPollInterval = 2 * time.Second
@@ -679,12 +666,12 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	// On interrupt: restore default handling first so a second signal kills
 	// the command the normal way, then explain what happened. The wording
 	// makes no claim about whether the user approved: they may have clicked
-	// through just before interrupting (HAI-1483).
+	// through just before interrupting. The retry command sits alone on the
+	// last line, indented, no full stop, so it survives pasting (HAI-1483).
 	stopped := func() int {
 		stop()
-		check := connectCheckCommand(id, ws.value, workspaceSet)
 		retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-		return fail(fmt.Errorf("stopped before Kei saw your approval. If you already approved, check with: %s. Otherwise try again with: %s", check, retry))
+		return fail(fmt.Errorf("stopped before Kei saw your approval.\nTo check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.\n  %s", retry))
 	}
 	// The first poll's value is the baseline: it is the user's OAuth
 	// connection status when the command started, which is not news
@@ -703,9 +690,8 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			// the user may already have approved. The console's own message
 			// comes first — a "run kei login" hint must not be hidden by the
 			// retry command (HAI-1483).
-			check := connectCheckCommand(id, ws.value, workspaceSet)
 			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-			return fail(fmt.Errorf("%v: Kei could not confirm the approval. If you already approved, check with: %s. Otherwise try again with: %s", err, check, retry))
+			return fail(fmt.Errorf("%v\nKei could not confirm your approval. To check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.\n  %s", err, retry))
 		}
 		var pollResult struct {
 			Status       string `json:"status"`
@@ -730,7 +716,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 
 		if time.Now().After(deadline) {
 			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-			return fail(fmt.Errorf("Kei saw no approval within %s. Try again with: %s", connectWaitHint(connectPollMaxDuration), retry))
+			return fail(fmt.Errorf("Kei saw no approval within %s. To try again, run:\n  %s", connectWaitHint(connectPollMaxDuration), retry))
 		}
 		// A status line per poll drowned the one thing the user had to do
 		// (HAI-1483). Print only a change from the first poll, and on stderr
