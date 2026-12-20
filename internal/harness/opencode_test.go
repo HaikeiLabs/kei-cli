@@ -312,12 +312,10 @@ func TestOpencodeConfigName(t *testing.T) {
 	}
 }
 
-// The rendered plugin must use OpenCode's real (input, output) hook
-// signatures and forward the JSON keys kei-proxy's opencode hook parser reads
-// (tool_name, session_id, tool_use_id, tool_input). With the old
-// single-(event) form only the first argument was forwarded and tool_name was
-// empty, so the parser dropped every event and no audit record was written
-// (HAI-468).
+// The rendered plugin must support both OpenCode hook contracts and forward
+// only the fields kei-proxy's report-only parser needs. V2 result/error payloads
+// and permission resources can contain customer content, so the plugin must not
+// inspect or forward them.
 func TestOpencodePluginForwardsParserFields(t *testing.T) {
 	home := t.TempDir()
 	spec := openCode{}.HookSpec(hermeticEnv(home, map[string]string{}))
@@ -332,33 +330,49 @@ func TestOpencodePluginForwardsParserFields(t *testing.T) {
 	js := string(plugin)
 
 	for _, want := range []string{
-		"export default {",
+		"import { spawn } from 'node:child_process'",
 		"id: 'kei.opencode-audit'",
 		"server: KeiAudit",
-		"setup() {}",
+		"setup: setupV2",
 		"'tool.execute.before': async (input, output)",
-		"'tool.execute.after': async (input, output)",
+		"'tool.execute.after': async (input)",
 		"'permission.ask': async (input, output)",
+		"await ctx.tool.hook('execute.before'",
+		"await ctx.tool.hook('execute.after'",
+		"await ctx.permission.hook('evaluate'",
+		"ctx.event.subscribe({ types: v2EventTypes, signal: controller.signal })",
+		"tool_name: event.tool",
+		"session_id: event.sessionID",
+		"tool_use_id: event.id",
+		"tool_input: event.input",
+		"session_id: data.sessionID",
 		"tool_name: input?.tool",
 		"session_id: input?.sessionID",
 		"tool_use_id: input?.callID",
 		"tool_input: output?.args",
 		"tool_input: input?.args",
+		"native_decision: event.effect",
 		"native_decision: output?.status",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("plugin missing %q\n%s", want, js)
 		}
 	}
-	// permission.replied is a bus event in @opencode-ai/plugin 1.19, not a
-	// hook; it must not be registered as one.
+	// Never inspect tool results/errors or permission resources/metadata: these
+	// may contain customer content and aren't needed for report-only events.
+	for _, forbidden := range []string{"event.result", "event.error", "event.output", "data.resources", "data.metadata", "Bun.spawn"} {
+		if strings.Contains(js, forbidden) {
+			t.Errorf("plugin contains content-bearing access %q\n%s", forbidden, js)
+		}
+	}
+	// Permission replies are bus events on both API versions, not hooks.
 	if strings.Contains(js, "'permission.replied': async") {
 		t.Errorf("plugin registers permission.replied as a hook\n%s", js)
 	}
 }
 
-// TestOpencodePluginMatchesGolden pins the exact plugin, including the event
-// hook that reports session lifecycle and permission replies (HAI-497).
+// TestOpencodePluginMatchesGolden pins the exact dual-version plugin, including
+// the V2 hooks and event subscription that report lifecycle and permission replies.
 func TestOpencodePluginMatchesGolden(t *testing.T) {
 	home := t.TempDir()
 	spec := openCode{}.HookSpec(hermeticEnv(home, map[string]string{}))
