@@ -271,6 +271,7 @@ var botGroup = commandGroup{
 		{name: "init", summary: "Initialize a new bot"},
 		{name: "agents", summary: "Manage bot agents"},
 		{name: "status", summary: "Show bot status"},
+		{name: "logs", summary: "Show what Kei recorded for a bot"},
 		{name: "update", summary: "Update bot fields"},
 		{name: "delete", summary: "Delete a bot"},
 		{name: "revoke", summary: "Revoke a runtime installation"},
@@ -295,6 +296,8 @@ func runBotCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, cli
 		return runBotAgentsCommand(rest, stdout, stderr, client, store)
 	case "status":
 		return runBotStatusCommand(rest, stdout, stderr, client, store)
+	case "logs":
+		return runBotLogsCommand(rest, stdout, stderr, client, store)
 	case "update":
 		return runBotUpdateCommand(rest, stdout, stderr, client, store)
 	case "delete":

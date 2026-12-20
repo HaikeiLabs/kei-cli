@@ -308,6 +308,7 @@ remains the API response:
 ```sh
 kei bot status
 kei bot status --installation INSTALLATION_ID
+kei bot logs INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
 kei bot update INSTALLATION_ID --ephemeral
 kei bot update INSTALLATION_ID --ephemeral=false
@@ -325,6 +326,13 @@ the flag. Only org owners and admins can change it.
 
 `kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
 `--installation`. Without either it shows the bot this machine is set up with.
+
+`kei bot logs` shows what Kei recorded for a bot, newest first: runtime starts
+and stops, connection changes, and allow and deny decisions. It takes a name or
+an ID, and without one it uses the bot this machine is set up with. Narrow it
+with `--class lifecycle,connectivity,decision`, `--from` and `--to`; `--limit`
+sets how many entries to show (default 50). Only people with access to the
+bot's workspace can read them. For the machine itself, use `kei doctor`.
 
 ### Let a bot use your own connected accounts
 
