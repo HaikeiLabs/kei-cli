@@ -100,6 +100,15 @@ func TestLeafHelpMisc2Commands(t *testing.T) {
 			wantErr:  "",
 		},
 		{
+			// --workspace takes a workspace name or ID, like every other
+			// command's --workspace; the help must say so.
+			command:  "connect",
+			args:     []string{"-h"},
+			wantCode: 0,
+			wantOut:  "workspace name or ID (default: the organization's default workspace)",
+			wantErr:  "",
+		},
+		{
 			command:  "connect",
 			args:     []string{"--definitely-unknown"},
 			wantCode: 2,
