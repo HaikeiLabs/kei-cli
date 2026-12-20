@@ -29,6 +29,7 @@ type fileLedger struct {
 	AllowEntries      []string           `json:"allow_entries,omitempty"`
 	DenyEntries       []string           `json:"deny_entries,omitempty"`
 	OpenCodeOverrides map[string]*string `json:"opencode_overrides,omitempty"`
+	OpenCodeState     *openCodeState     `json:"opencode_state,omitempty"`
 }
 
 func ledgerPath(env Env, id string) string {
@@ -104,8 +105,29 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 			}
 			continue
 		}
+		if ledger.Kind == "opencode" && record.OpenCodeState != nil {
+			cleaned, err = restoreOpenCodeState(cfg, record.OpenCodeState)
+			if err != nil {
+				return w.rollback(err)
+			}
+			if !bytes.Equal(original, cleaned) {
+				if err := w.write(target, cleaned); err != nil {
+					return w.rollback(err)
+				}
+			}
+			continue
+		}
 		if ledger.Kind == "opencode" && len(record.OpenCodeOverrides) > 0 {
 			cfg, err = restoreOpenCodeOverrides(cfg, record.OpenCodeOverrides)
+			if err != nil {
+				return w.rollback(err)
+			}
+		}
+		if ledger.Kind == "opencode" {
+			if legacyAllowOwnershipUnknown(target, cfg, record, Rendered{}) {
+				return w.rollback(&SyncFileError{Path: target, Detail: "legacy allow ownership unknown"})
+			}
+			cfg, err = cleanLegacyOpenCode(target, cfg, record)
 			if err != nil {
 				return w.rollback(err)
 			}

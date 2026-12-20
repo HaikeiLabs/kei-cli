@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -170,7 +171,7 @@ func TestHarnessSyncOpencodeReportsUnparsableConfig(t *testing.T) {
 	server := opencodeSyncServer(t)
 	var stdout, stderr bytes.Buffer
 	code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: server.URL, RuntimeToken: "t"}, "opencode", false, false, &stdout, &stderr, server.Client(), harness.Default, env, time.Now)
-	if code == 0 || !strings.Contains(stderr.String(), "harness sync: opencode: apply_failed") {
+	if code == 0 || !strings.Contains(stderr.String(), "harness sync: opencode: apply_failed") || !strings.Contains(stderr.String(), path) || !strings.Contains(stderr.String(), "invalid JSON") {
 		t.Fatalf("exit=%d, want stable OpenCode failure; stderr=%q", code, stderr.String())
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{"model": ` {
@@ -237,6 +238,11 @@ func TestSyncSkipsUnsupportedCursorAndChecksOpenCode(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, ".cursor", "cli-config.json")); !os.IsNotExist(err) {
 		t.Errorf("explicit unsupported Cursor wrote config: %v", err)
 	}
+	out.Reset()
+	errout.Reset()
+	if code := checkHarnessDrift(t.Context(), cfg, "cursor", false, &out, &errout, client, harness.Default, env, time.Now); code != 2 || !strings.Contains(errout.String(), "cursor: not supported for these policies") {
+		t.Errorf("explicit cursor check exit=%d stderr=%s", code, errout.String())
+	}
 }
 
 type failingSyntheticHarness struct{ harness.Harness }
@@ -270,5 +276,145 @@ func TestSyncContinuesAfterHarnessFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "opencode", "opencode.json")); err != nil {
 		t.Errorf("later tool was not synced: %v", err)
+	}
+}
+
+func TestUnsupportedCursorWithStaleAllowFailsClosed(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+	version := 1
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		data := `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		if req.URL.Path != "/api/v1/runtime/whoami" {
+			policies := `{"id":"p","src_pattern":"*","dst_pattern":"shell:git","effect":"permit","enabled":true}`
+			if version == 2 {
+				policies = `{"id":"p","src_pattern":"*","dst_pattern":"shell:git","effect":"deny","enabled":true},{"id":"q","src_pattern":"*","dst_pattern":"shell:helm upgrade","effect":"deny","enabled":true}`
+			}
+			data = fmt.Sprintf(`{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":%d,"policy_revision":%d,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":%q,"harnesses":[],"policy_set":{"policies":[%s]}}`, version, version, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), policies)
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	cfg := runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}
+	var out, errout bytes.Buffer
+	if code := syncHarnessBundle(t.Context(), cfg, "cursor", false, false, &out, &errout, client, harness.Default, env, time.Now); code != 0 {
+		t.Fatalf("initial sync=%d %s", code, errout.String())
+	}
+	version = 2
+	for _, check := range []bool{true, false} {
+		out.Reset()
+		errout.Reset()
+		var code int
+		if check {
+			code = checkHarnessDrift(t.Context(), cfg, "", false, &out, &errout, client, harness.Default, env, time.Now)
+		} else {
+			code = syncHarnessBundle(t.Context(), cfg, "", false, false, &out, &errout, client, harness.Default, env, time.Now)
+		}
+		if code == 0 || !strings.Contains(errout.String(), "cursor: stale_allow") || !strings.Contains(out.String(), "Shell(git:*)") {
+			t.Errorf("check=%v exit=%d out=%s stderr=%s", check, code, out.String(), errout.String())
+		}
+	}
+	out.Reset()
+	errout.Reset()
+	if code := checkHarnessDrift(t.Context(), cfg, "", true, &out, &errout, client, harness.Default, env, time.Now); code == 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "Shell(git:*)") {
+		t.Errorf("json check exit=%d out=%s err=%s", code, out.String(), errout.String())
+	}
+}
+
+type renderFailSyntheticHarness struct{ harness.Harness }
+
+func (f renderFailSyntheticHarness) Kind() string            { return "bad_render" }
+func (f renderFailSyntheticHarness) Detect(harness.Env) bool { return true }
+func (f renderFailSyntheticHarness) Render(harness.Bundle) (harness.Rendered, error) {
+	return harness.Rendered{}, errors.New("sensitive synthetic policy")
+}
+
+func TestSyncReportsRenderAndHTTPFailuresAndContinues(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{filepath.Join(home, ".config", "opencode"), filepath.Join(home, ".codex")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+	oc, _ := harness.Default.Get("opencode")
+	codex, _ := harness.Default.Get("codex")
+	reg := harness.NewRegistry(renderFailSyntheticHarness{oc}, oc, codex)
+	body := `{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":1,"policy_revision":1,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","harnesses":[],"policy_set":{"policies":[]}}`
+	reports := 0
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status := 200
+		data := body
+		if req.URL.Path == "/api/v1/runtime/whoami" {
+			data = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		}
+		if req.URL.Path == "/api/v1/runtime/harnesses:reportSync" {
+			reports++
+			if reports == 1 {
+				status = 503
+				data = "sensitive response"
+			}
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	var out, stderr bytes.Buffer
+	code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}, "", false, false, &out, &stderr, client, reg, env, time.Now)
+	if code != 1 || reports != 2 || !strings.Contains(stderr.String(), "bad_render: render_failed:") || !strings.Contains(stderr.String(), "opencode: report_failed: HTTP 503") || strings.Contains(stderr.String(), "sensitive") {
+		t.Fatalf("exit=%d reports=%d stderr=%q", code, reports, stderr.String())
+	}
+}
+
+func TestSyncRegisteredReportFailureContinues(t *testing.T) {
+	home := t.TempDir()
+	for _, dir := range []string{filepath.Join(home, ".config", "opencode"), filepath.Join(home, ".codex")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+	oc, _ := harness.Default.Get("opencode")
+	codex, _ := harness.Default.Get("codex")
+	reg := harness.NewRegistry(oc, codex)
+	body := `{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":1,"policy_revision":1,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","harness_match_semantics":"kei.harness-match/v1","harnesses":[{"agent_id":"agent-1","kind":"opencode"}],"policy_set":{"policies":[]}}`
+	reports := 0
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		status := 200
+		data := body
+		if req.URL.Path == "/api/v1/runtime/whoami" {
+			data = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		}
+		if req.Method == http.MethodPatch {
+			status = 403
+			data = "sensitive response"
+		}
+		if req.URL.Path == "/api/v1/runtime/harnesses:reportSync" {
+			reports++
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	var out, stderr bytes.Buffer
+	code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}, "", false, false, &out, &stderr, client, reg, env, time.Now)
+	if code != 1 || reports != 1 || !strings.Contains(stderr.String(), "opencode: report_failed: HTTP 403") || strings.Contains(stderr.String(), "sensitive") {
+		t.Fatalf("exit=%d reports=%d stderr=%q", code, reports, stderr.String())
+	}
+}
+
+func TestSyncFailureDetailsExcludeSensitiveMessages(t *testing.T) {
+	cases := []struct {
+		err  error
+		want string
+	}{
+		{&os.PathError{Op: "open", Path: "/tmp/synthetic", Err: os.ErrPermission}, "/tmp/synthetic: permission denied"},
+		{&syncReportStatusError{Status: 429}, "HTTP 429"},
+		{errors.New("sensitive policy contents"), "operation failed"},
+		{fmt.Errorf("wrapped: %w", context.DeadlineExceeded), "request timed out"},
+	}
+	for _, tc := range cases {
+		got := safeSyncDetail(tc.err)
+		if got != tc.want || strings.Contains(got, "sensitive") {
+			t.Errorf("detail=%q want=%q", got, tc.want)
+		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -384,10 +385,15 @@ func mergeOpenCodePermissions(cfg []byte, allows, denies []string) ([]byte, erro
 	permission, _ := root.get("permission")
 	permObj, ok := permission.(*orderedObject)
 	if !ok {
-		if permission != nil {
-			return nil, fmt.Errorf("OpenCode permission is not an object")
-		}
 		permObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := permission.(string); ok {
+			permObj.set("*", mode)
+			for _, section := range []string{"bash", "skill", "external_directory"} {
+				obj := &orderedObject{values: map[string]any{}}
+				obj.set("*", mode)
+				permObj.set(section, obj)
+			}
+		}
 	}
 	bash, _ := permObj.get("bash")
 	bashObj, ok := bash.(*orderedObject)
@@ -417,11 +423,7 @@ func mergeOpenCodePermissions(cfg []byte, allows, denies []string) ([]byte, erro
 		if _, exists := obj.get(key); exists {
 			return
 		}
-		if len(obj.keys) == 0 {
-			obj.set(key, "allow")
-		} else {
-			obj.setBefore(key, obj.keys[0], "allow")
-		}
+		obj.set(key, "allow")
 	}
 	apply := func(entry, decision string) {
 		switch {
@@ -528,39 +530,29 @@ func (openCode) removeManaged(config []byte, allows, denies []string) ([]byte, e
 // openCodeOverrides records the decisions replaced by Kei denies. A nil
 // value records an absent entry so it can be removed when the policy goes away.
 func openCodeOverrides(cfg []byte, denies []string) map[string]*string {
-	plain, _ := jsoncToJSON(cfg)
-	if len(bytes.TrimSpace(plain)) == 0 {
-		plain = []byte("{}")
-	}
-	var root struct {
-		Permission map[string]json.RawMessage `json:"permission"`
-	}
-	if json.Unmarshal(plain, &root) != nil {
+	_, permission, err := openCodePermission(cfg)
+	if err != nil {
 		return nil
 	}
 	result := map[string]*string{}
 	for _, entry := range denies {
-		section, patterns := "bash", []string{entry, entry + " *"}
-		switch {
-		case entry == "*":
-			patterns = []string{entry}
-		case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
-			section, patterns = "skill", []string{strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")}
-		case strings.HasPrefix(entry, "path:"):
-			section, patterns = "external_directory", []string{strings.TrimPrefix(entry, "path:")}
-		}
-		var entries map[string]json.RawMessage
-		_ = json.Unmarshal(root.Permission[section], &entries)
+		section, patterns := openCodePatterns(entry)
 		for _, pattern := range patterns {
 			key := section + "\x00" + pattern
-			if value, ok := entries[pattern]; ok {
-				if string(value) != `"deny"` {
-					v := string(value)
-					result[key] = &v
-				}
-			} else {
+			value := openCodeValue(openCodeSection(permission, section), pattern)
+			if value == nil {
 				result[key] = nil
+				continue
 			}
+			if value == "deny" {
+				continue
+			}
+			raw, err := marshalOrdered(value, "  ")
+			if err != nil {
+				continue
+			}
+			encoded := string(raw)
+			result[key] = &encoded
 		}
 	}
 	return result
@@ -690,4 +682,295 @@ func (openCode) mergeMCPServers(cfg []byte, remove []string, servers []mcpServer
 	return mergeMCPServersJSON(cfg, "mcp", remove, servers, func(s mcpServer) *orderedObject {
 		return orderedEntry("type", "remote", "url", s.URL, "enabled", true, "headers", orderedEntry("Authorization", "Bearer {env:"+s.AuthEnvVar+"}"))
 	})
+}
+
+// openCodeState records the pre-sync config and only the keys Kei changed.
+// It permits restoring both a local value and its relative position.
+type openCodeState struct {
+	Base    []byte            `json:"base"`
+	Written map[string]string `json:"written"`
+}
+
+func openCodePermission(data []byte) (*orderedObject, any, error) {
+	data, _ = jsoncToJSON(data)
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("{}")
+	}
+	root, err := parseTopLevel(data, map[string]bool{"permission": true})
+	if err != nil {
+		return nil, nil, err
+	}
+	perm, _ := root.get("permission")
+	return root, perm, nil
+}
+
+func openCodeSection(perm any, section string) any {
+	switch p := perm.(type) {
+	case string:
+		return p
+	case *orderedObject:
+		v, _ := p.get(section)
+		return v
+	}
+	return nil
+}
+func openCodeValue(section any, key string) any {
+	switch s := section.(type) {
+	case string:
+		if key == "*" {
+			return s
+		}
+	case *orderedObject:
+		v, _ := s.get(key)
+		return v
+	}
+	return nil
+}
+func openCodePatterns(entry string) (string, []string) {
+	switch {
+	case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
+		return "skill", []string{strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")}
+	case strings.HasPrefix(entry, "path:"):
+		return "external_directory", []string{strings.TrimPrefix(entry, "path:")}
+	case entry == "*":
+		return "bash", []string{entry}
+	default:
+		return "bash", []string{entry, entry + " *"}
+	}
+}
+
+func makeOpenCodeState(base, rendered []byte, r Rendered) (*openCodeState, error) {
+	_, prior, err := openCodePermission(base)
+	if err != nil {
+		return nil, err
+	}
+	_, after, err := openCodePermission(rendered)
+	if err != nil {
+		return nil, err
+	}
+	state := &openCodeState{Base: append([]byte(nil), base...), Written: map[string]string{}}
+	record := func(entry, decision string) {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			old := openCodeValue(openCodeSection(prior, section), pattern)
+			got := openCodeValue(openCodeSection(after, section), pattern)
+			if got == decision && (!reflect.DeepEqual(old, got) || decision == "deny") {
+				state.Written[section+"\x00"+pattern] = decision
+			}
+		}
+	}
+	for _, entry := range r.Allows {
+		record(entry, "allow")
+	}
+	for _, entry := range r.Denies {
+		record(entry, "deny")
+	}
+	if len(state.Written) == 0 {
+		return nil, nil
+	}
+	return state, nil
+}
+
+func restoreOpenCodeState(data []byte, state *openCodeState) ([]byte, error) {
+	if len(state.Written) == 0 {
+		return data, nil
+	}
+	root, current, err := openCodePermission(data)
+	if err != nil {
+		return nil, err
+	}
+	_, before, err := openCodePermission(state.Base)
+	if err != nil {
+		return nil, err
+	}
+	p, ok := current.(*orderedObject)
+	if !ok {
+		return data, nil
+	}
+	for _, section := range []string{"bash", "skill", "external_directory"} {
+		sectionValue, _ := p.get(section)
+		obj, ok := sectionValue.(*orderedObject)
+		if !ok {
+			continue
+		}
+		original := openCodeSection(before, section)
+		orig, ok := original.(*orderedObject)
+		if !ok {
+			orig = &orderedObject{values: map[string]any{}}
+			if mode, ok := original.(string); ok {
+				orig.set("*", mode)
+			}
+		}
+		removed := map[string]bool{}
+		for key, written := range state.Written {
+			sec, pattern, ok := strings.Cut(key, "\x00")
+			if !ok || sec != section {
+				continue
+			}
+			if value, ok := obj.get(pattern); ok && value == written {
+				obj.delete(pattern)
+				removed[pattern] = true
+			}
+		}
+		next := ""
+		for i := len(orig.keys) - 1; i >= 0; i-- {
+			key := orig.keys[i]
+			if removed[key] {
+				obj.setBefore(key, next, orig.values[key])
+			}
+			if _, ok := obj.get(key); ok {
+				next = key
+			}
+		}
+		if mode, ok := original.(string); ok && len(obj.keys) == 1 {
+			if v, ok := obj.get("*"); ok && v == mode {
+				p.set(section, mode)
+				continue
+			}
+		}
+		if original == nil && len(obj.keys) == 0 {
+			p.delete(section)
+		}
+	}
+	if mode, ok := before.(string); ok {
+		same := true
+		for _, key := range p.keys {
+			if key != "*" && key != "bash" && key != "skill" && key != "external_directory" {
+				same = false
+				break
+			}
+			v, _ := p.get(key)
+			if v != mode {
+				same = false
+				break
+			}
+		}
+		if same {
+			root.set("permission", mode)
+		}
+	}
+	return marshalOrdered(root, "  ")
+}
+
+// legacyAllowOwnershipUnknown avoids treating an old Kei-generated wildcard
+// as a user's own allow when the old ledger did not track the wildcard and
+// no retained backup can establish where it came from.
+func legacyAllowOwnershipUnknown(path string, data []byte, record fileLedger, rendered Rendered) bool {
+	var pending []string
+	for _, entry := range record.AllowEntries {
+		if !slices.Contains(rendered.Allows, entry) || slices.Contains(rendered.Denies, entry) {
+			pending = append(pending, entry)
+		}
+	}
+	if len(pending) == 0 || len(bytes.TrimSpace(data)) == 0 {
+		return false
+	}
+	entries, _ := os.ReadDir(filepath.Dir(path))
+	prefix := filepath.Base(path) + backupSuffix
+	var backups []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			backups = append(backups, filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+	if len(backups) == 1 {
+		if backup, err := os.ReadFile(backups[0]); err == nil {
+			if _, _, err := openCodePermission(backup); err == nil {
+				return false
+			}
+		}
+	}
+	_, current, err := openCodePermission(data)
+	if err != nil {
+		return true
+	}
+	_, written, err := openCodePermission(record.Content)
+	if err != nil {
+		return true
+	}
+	for _, entry := range pending {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			if section == "bash" && pattern == entry {
+				continue
+			}
+			if openCodeValue(openCodeSection(current, section), pattern) == "allow" && openCodeValue(openCodeSection(written, section), pattern) == "allow" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// cleanLegacyOpenCode removes secondary rules only when the previous ledger
+// and its retained pre-sync backup together prove that Kei added them.
+func cleanLegacyOpenCode(path string, data []byte, record fileLedger) ([]byte, error) {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return data, nil
+	}
+	var backups []string
+	prefix := filepath.Base(path) + backupSuffix
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), prefix) {
+			backups = append(backups, filepath.Join(filepath.Dir(path), entry.Name()))
+		}
+	}
+	if len(backups) != 1 {
+		return data, nil
+	}
+	backup, err := os.ReadFile(backups[0])
+	if err != nil {
+		return data, nil
+	}
+	_, before, err := openCodePermission(backup)
+	if err != nil {
+		return data, nil
+	}
+	_, written, err := openCodePermission(record.Content)
+	if err != nil {
+		return data, nil
+	}
+	root, current, err := openCodePermission(data)
+	if err != nil {
+		return nil, err
+	}
+	p, ok := current.(*orderedObject)
+	if !ok {
+		return data, nil
+	}
+	changed := false
+	remove := func(entry, decision string) {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			if section == "bash" && pattern == entry {
+				continue
+			} // removed using the ledger's primary entry
+			if openCodeValue(openCodeSection(before, section), pattern) != nil {
+				continue
+			}
+			if openCodeValue(openCodeSection(written, section), pattern) != decision {
+				continue
+			}
+			v, _ := p.get(section)
+			obj, ok := v.(*orderedObject)
+			if !ok {
+				continue
+			}
+			if current, ok := obj.get(pattern); ok && current == decision {
+				obj.delete(pattern)
+				changed = true
+			}
+		}
+	}
+	for _, entry := range record.AllowEntries {
+		remove(entry, "allow")
+	}
+	for _, entry := range record.DenyEntries {
+		remove(entry, "deny")
+	}
+	if !changed {
+		return data, nil
+	}
+	return marshalOrdered(root, "  ")
 }

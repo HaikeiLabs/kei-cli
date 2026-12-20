@@ -415,3 +415,57 @@ func TestContractsRendererAcceptsCursorKind(t *testing.T) {
 		t.Fatalf("Render(cursor) entries = %d, want 1 (diagnostics: %v)", len(res.Entries), res.Diagnostics)
 	}
 }
+
+func TestCursorStaleAllowFailsClosedOnUnreadableConfig(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".cursor", "cli-config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"permissions":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := syncLedger{HarnessID: "cursor", Kind: "cursor", Files: map[string]fileLedger{path: {AllowEntries: []string{"Shell(git:*)"}}}}
+	if err := writeLedger(ledgerPath(env, "cursor"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	if stale, err := CursorStaleAllows(env, Rendered{}); err == nil && len(stale) == 0 {
+		t.Fatal("invalid config treated as clean")
+	}
+}
+
+func TestCursorStaleAllowRejectsCorruptLedger(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := ledgerPath(env, "cursor")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"harness_id":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if stale, err := CursorStaleAllows(env, Rendered{}); err == nil && len(stale) == 0 {
+		t.Fatal("corrupt ledger treated as clean")
+	}
+}
+
+func TestCursorStaleAllowWhenCurrentBundleAlsoDenies(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".cursor", "cli-config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"permissions":{"allow":["Shell(git:*)"],"deny":[]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := syncLedger{HarnessID: "cursor", Kind: "cursor", Files: map[string]fileLedger{path: {AllowEntries: []string{"Shell(git:*)"}}}}
+	if err := writeLedger(ledgerPath(env, "cursor"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := CursorStaleAllows(env, Rendered{Allows: []string{"Shell(git:*)"}, Denies: []string{"Shell(git:*)"}})
+	if err != nil || len(stale) != 1 {
+		t.Fatalf("stale=%v err=%v", stale, err)
+	}
+}

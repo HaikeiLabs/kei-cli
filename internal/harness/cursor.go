@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -280,4 +281,57 @@ func mergeCursorPermissions(cfg []byte, allows, denies []string) ([]byte, error)
 	}
 	root.set("permissions", permObj)
 	return marshalOrdered(root, "  ")
+}
+
+// CursorStaleAllows reports existing Kei-written allows no longer rendered
+// by the current bundle or cannot be verified against unsupported policies.
+// An unsupported render must never hide a potentially unsafe allow.
+func CursorStaleAllows(env Env, r Rendered) ([]string, error) {
+	ledgerFile := ledgerPath(env, "cursor")
+	ledgerData, err := os.ReadFile(ledgerFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ledger syncLedger
+	if err := json.Unmarshal(ledgerData, &ledger); err != nil {
+		return nil, syncFileError(ledgerFile, ledgerData, err)
+	}
+	if ledger.HarnessID != "cursor" || ledger.Kind != "cursor" {
+		return nil, &SyncFileError{Path: ledgerFile, Detail: "invalid ledger"}
+	}
+	path := cursorConfigPath(env)
+	record, ok := ledger.Files[path]
+	if !ok || len(record.AllowEntries) == 0 {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var config struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil, syncFileError(path, data, err)
+	}
+	present := make(map[string]bool, len(config.Permissions.Allow))
+	for _, entry := range config.Permissions.Allow {
+		present[entry] = true
+	}
+	var stale []string
+	for _, entry := range record.AllowEntries {
+		if present[entry] && (!slices.Contains(r.Allows, entry) || slices.Contains(r.Denies, entry) || len(r.NotEnforceable) > 0) {
+			stale = append(stale, entry)
+		}
+	}
+	slices.Sort(stale)
+	return stale, nil
 }
