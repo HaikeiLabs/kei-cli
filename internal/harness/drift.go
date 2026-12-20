@@ -19,6 +19,7 @@ const (
 	DriftDetected    = "drift"
 	DriftNotSynced   = "not_synced"
 	DriftUnsupported = "unsupported"
+	DriftError       = "error"
 )
 
 // DriftEntry is one Kei-managed native entry. It carries the rendered entry
@@ -34,6 +35,7 @@ type DriftEntry struct {
 type Drift struct {
 	Kind   string `json:"kind"`
 	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
 	// SyncedBundleVersion is the bundle the last sync rendered (0 when the
 	// harness was never synced).
 	SyncedBundleVersion int64 `json:"synced_bundle_version"`
@@ -51,7 +53,9 @@ type Drift struct {
 }
 
 // Drifted reports whether a sync would change the native store.
-func (d Drift) Drifted() bool { return d.Status == DriftDetected }
+func (d Drift) Drifted() bool {
+	return d.Status == DriftDetected || d.Status == DriftNotSynced || d.Status == DriftError
+}
 
 // DriftChecker is implemented by a harness that can compare its own native
 // store with a render. File harnesses are checked without it.
@@ -248,6 +252,9 @@ func (r DriftReport) WriteText(w io.Writer) {
 	}
 	for _, d := range r.Harnesses {
 		switch d.Status {
+		case DriftError:
+			fmt.Fprintf(w, "%s: check failed: %s\n", d.Kind, d.Error)
+			continue
 		case DriftNotSynced:
 			fmt.Fprintf(w, "%s: not synced yet\n", d.Kind)
 			continue

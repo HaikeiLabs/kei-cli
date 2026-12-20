@@ -674,7 +674,6 @@ func checkHarnessDrift(ctx context.Context, config runtimeConfig, kindFilter str
 		return 2
 	}
 	report := harness.NewDriftReport(bundle, now())
-	checkFailed := false
 	if report.Bundle.Expired {
 		report.Drift = harness.LedgersUnexpired(env)
 	} else {
@@ -686,47 +685,34 @@ func checkHarnessDrift(ctx context.Context, config runtimeConfig, kindFilter str
 		for _, h := range harnesses {
 			rendered, err := h.Render(bundle)
 			if err != nil {
-				fmt.Fprintf(stderr, "harness sync --check: %v\n", err)
-				return 2
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+				continue
 			}
 			if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
 				stale, err := harness.CursorStaleAllows(env, rendered)
 				if err != nil {
-					fmt.Fprintf(stderr, "harness sync --check: cursor: check_failed: %s\n", safeSyncDetail(err))
-					checkFailed = true
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
 					continue
 				}
 				if len(stale) > 0 {
-					if jsonOutput {
-						var entries []harness.DriftEntry
-						file := ""
-						if targets, targetErr := h.Targets(env); targetErr == nil && len(targets) > 0 {
-							file = targets[0].Path
-						}
-						for _, pattern := range stale {
-							entries = append(entries, harness.DriftEntry{File: file, Effect: "allow", Entry: pattern})
-						}
-						report.Add(harness.Drift{Kind: "cursor", Status: harness.DriftDetected, Stale: entries})
-					} else {
-						for _, pattern := range stale {
-							fmt.Fprintf(stdout, "cursor: stale Kei-written allow %s\n", safeSyncPath(pattern))
-						}
+					var entries []harness.DriftEntry
+					file := ""
+					if targets, err := h.Targets(env); err == nil && len(targets) > 0 {
+						file = targets[0].Path
 					}
-					fmt.Fprintln(stderr, "harness sync --check: cursor: stale_allow: previously synced allow may no longer be permitted")
-					checkFailed = true
-					continue
+					for _, pattern := range stale {
+						entries = append(entries, harness.DriftEntry{File: file, Effect: "allow", Entry: pattern})
+					}
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftDetected, Stale: entries})
+				} else {
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftUnsupported})
 				}
-				if kindFilter != "" {
-					fmt.Fprintln(stderr, "harness sync --check: cursor: not supported for these policies")
-					return 2
-				}
-				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftUnsupported})
 				continue
 			}
 			drift, err := harness.CheckDrift(h, env, rendered)
 			if err != nil {
-				fmt.Fprintf(stderr, "harness sync --check: %s: %v\n", h.Kind(), err)
-				return 2
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+				continue
 			}
 			report.Add(drift)
 		}
@@ -739,13 +725,10 @@ func checkHarnessDrift(ctx context.Context, config runtimeConfig, kindFilter str
 		}
 		fmt.Fprintln(stdout, string(out))
 	} else {
-		if len(report.Harnesses) == 0 && !report.Bundle.Expired && !checkFailed {
+		if len(report.Harnesses) == 0 && !report.Bundle.Expired {
 			fmt.Fprintln(stdout, "No harness kinds detected locally; use --harness KIND to check a specific one.")
 		}
 		report.WriteText(stdout)
-	}
-	if checkFailed {
-		return 2
 	}
 	if report.Drift {
 		return 1
@@ -941,8 +924,15 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		return 1
 	}
 	if !bundle.NotAfter.After(now()) {
-		if err := registry.ExpireEntries(env, now()); err != nil {
-			fmt.Fprintf(stderr, "harness sync: remove expired allows: %v\n", err)
+		if err := registry.ExpireEntriesWithOutput(env, now(), stdout); err != nil {
+			var failures *harness.ExpiryErrors
+			if errors.As(err, &failures) {
+				for _, failure := range failures.Failures {
+					fmt.Fprintf(stderr, "harness sync: %s: apply_failed: %s\n", failure.Kind, safeSyncDetail(failure.Err))
+				}
+			} else {
+				fmt.Fprintf(stderr, "harness sync: remove expired allows: %s\n", safeSyncDetail(err))
+			}
 			return 1
 		}
 		fmt.Fprintln(stdout, "Harness policy bundle expired; removed Kei-written allow entries. Run kei harness sync after renewing the runtime bundle.")
@@ -969,18 +959,25 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		}
 		if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
 			stale, err := harness.CursorStaleAllows(env, rendered)
+			if err == nil {
+				err = harness.RemoveCursorStaleAllows(env, stale, dryRun, now())
+			}
 			if err != nil {
 				fmt.Fprintf(stderr, "harness sync: cursor: apply_failed: %s\n", safeSyncDetail(err))
+				if targets, targetErr := h.Targets(env); targetErr == nil && len(targets) > 0 {
+					for _, pattern := range stale {
+						fmt.Fprintf(stdout, "Cursor: remove old allow rule %s from %s by hand\n", safeSyncPath(pattern), safeSyncPath(targets[0].Path))
+					}
+				}
 				failed = true
 				continue
 			}
-			if len(stale) > 0 {
-				for _, pattern := range stale {
-					fmt.Fprintf(stdout, "cursor: stale Kei-written allow %s\n", safeSyncPath(pattern))
+			for _, pattern := range stale {
+				if dryRun {
+					fmt.Fprintf(stdout, "Cursor: would remove old allow rule %s; add it again yourself if you still want it\n", safeSyncPath(pattern))
+				} else {
+					fmt.Fprintf(stdout, "Cursor: removed old allow rule %s; add it again yourself if you still want it\n", safeSyncPath(pattern))
 				}
-				fmt.Fprintln(stderr, "harness sync: cursor: stale_allow: previously synced allow may no longer be permitted")
-				failed = true
-				continue
 			}
 			if kindFilter != "" {
 				fmt.Fprintln(stderr, "harness sync: cursor: not_supported_for_policies")

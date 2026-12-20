@@ -166,6 +166,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	inputs := map[string][]byte{}
 	stripped := map[string][]byte{}
 	reapplied := 0
+	var removedOpenCode []string
 	for _, target := range targets {
 		if target.Remote() {
 			return Result{}, fmt.Errorf("%s: remote target %s needs its own Apply", f.Kind(), target.URL)
@@ -179,6 +180,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		if previous, ok := prior.Files[path]; ok {
 			reapplied += countReapplied(f, path, cfg, previous, r)
 			if f.Kind() == "opencode" && previous.OpenCodeState != nil {
+				removedOpenCode = append(removedOpenCode, retiredOpenCodeAllows(cfg, previous.OpenCodeState.Written, r)...)
 				restored, restoreErr := restoreOpenCodeState(cfg, previous.OpenCodeState)
 				if restoreErr != nil {
 					return Result{}, syncFileError(path, cfg, restoreErr)
@@ -187,21 +189,15 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 				stripped[path] = cfg
 				continue
 			}
-			if f.Kind() == "opencode" && len(previous.OpenCodeOverrides) > 0 {
-				restored, restoreErr := restoreOpenCodeOverrides(cfg, previous.OpenCodeOverrides)
-				if restoreErr != nil {
-					return Result{}, syncFileError(path, cfg, restoreErr)
-				}
-				cfg = restored
-			}
-			if f.Kind() == "opencode" && previous.OpenCodeState == nil {
-				if legacyAllowOwnershipUnknown(path, cfg, previous, r) {
-					return Result{}, &SyncFileError{Path: path, Detail: "legacy allow ownership unknown"}
-				}
-				cfg, err = cleanLegacyOpenCode(path, cfg, previous)
+			if f.Kind() == "opencode" {
+				original := cfg
+				var removed map[string]string
+				cfg, removed, err = removeLegacyOpenCodeAllows(cfg, previous.AllowEntries)
 				if err != nil {
-					return Result{}, syncFileError(path, cfg, err)
+					return Result{}, syncFileError(path, original, err)
 				}
+				removedOpenCode = append(removedOpenCode, retiredOpenCodeAllows(original, removed, r)...)
+				previous.AllowEntries = nil
 			}
 			if len(cfg) > 0 {
 				cfg, err = f.removeManaged(cfg, previous.AllowEntries, previous.DenyEntries)
@@ -215,18 +211,11 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	outputs := map[string][]byte{}
 	allows := map[string][]string{}
 	denies := map[string][]string{}
-	overrides := map[string]map[string]*string{}
 	states := map[string]*openCodeState{}
 	var changedOpenCode []string
 	for path, cfg := range stripped {
 		if f.Kind() == "opencode" && !isOpenCodePlugin(path) {
-			overrides[path] = openCodeOverrides(cfg, r.Denies)
-			for pattern, previous := range openCodeOverrides(inputs[path], r.Denies) {
-				if previous != nil {
-					_, pattern, _ = strings.Cut(pattern, "\x00")
-					changedOpenCode = append(changedOpenCode, pattern)
-				}
-			}
+			changedOpenCode = append(changedOpenCode, changedOpenCodeRules(inputs[path], r.Denies)...)
 		}
 		out, allowed, denied, err := f.renderFile(path, cfg, r)
 		if err != nil {
@@ -240,7 +229,6 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		}
 		if previous, ok := prior.Files[path]; ok && previous.OpenCodeState != nil && bytes.Equal(inputs[path], out) {
 			states[path] = previous.OpenCodeState
-			overrides[path] = previous.OpenCodeOverrides
 			allowed, denied = previous.AllowEntries, previous.DenyEntries
 		}
 		outputs[path] = out
@@ -281,7 +269,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		cfg, managed := inputs[path], outputs[path]
 		if _, target := allows[path]; target {
 			digest := sha256.Sum256(managed)
-			ledger.Files[path] = fileLedger{Hash: hex.EncodeToString(digest[:]), Content: managed, AllowEntries: allows[path], DenyEntries: denies[path], OpenCodeOverrides: overrides[path], OpenCodeState: states[path]}
+			ledger.Files[path] = fileLedger{Hash: hex.EncodeToString(digest[:]), Content: managed, AllowEntries: allows[path], DenyEntries: denies[path], OpenCodeState: states[path]}
 		}
 		if bytes.Equal(cfg, managed) {
 			continue
@@ -308,6 +296,14 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	}
 	if err := pruneFileBackups(managedFiles, planned, opts.DryRun, opts.Out); err != nil {
 		return Result{}, fmt.Errorf("remove earlier Kei backups: %w", err)
+	}
+	sort.Strings(removedOpenCode)
+	for _, pattern := range removedOpenCode {
+		if opts.DryRun {
+			fmt.Fprintf(opts.Out, "OpenCode: would remove old allow rule %s; add it again yourself if you still want it\n", pattern)
+		} else {
+			fmt.Fprintf(opts.Out, "OpenCode: removed old allow rule %s; add it again yourself if you still want it\n", pattern)
+		}
 	}
 	sort.Strings(changedOpenCode)
 	for _, pattern := range changedOpenCode {

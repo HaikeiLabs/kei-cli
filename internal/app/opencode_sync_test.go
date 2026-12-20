@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -240,7 +241,7 @@ func TestSyncSkipsUnsupportedCursorAndChecksOpenCode(t *testing.T) {
 	}
 	out.Reset()
 	errout.Reset()
-	if code := checkHarnessDrift(t.Context(), cfg, "cursor", false, &out, &errout, client, harness.Default, env, time.Now); code != 2 || !strings.Contains(errout.String(), "cursor: not supported for these policies") {
+	if code := checkHarnessDrift(t.Context(), cfg, "cursor", false, &out, &errout, client, harness.Default, env, time.Now); code != 0 || !strings.Contains(out.String(), "cursor: not supported for these policies") {
 		t.Errorf("explicit cursor check exit=%d stderr=%s", code, errout.String())
 	}
 }
@@ -279,7 +280,7 @@ func TestSyncContinuesAfterHarnessFailure(t *testing.T) {
 	}
 }
 
-func TestUnsupportedCursorWithStaleAllowFailsClosed(t *testing.T) {
+func TestUnsupportedCursorRemovesStaleAllow(t *testing.T) {
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".cursor"), 0700); err != nil {
 		t.Fatal(err)
@@ -303,23 +304,35 @@ func TestUnsupportedCursorWithStaleAllowFailsClosed(t *testing.T) {
 		t.Fatalf("initial sync=%d %s", code, errout.String())
 	}
 	version = 2
-	for _, check := range []bool{true, false} {
+	out.Reset()
+	errout.Reset()
+	if code := checkHarnessDrift(t.Context(), cfg, "", true, &out, &errout, client, harness.Default, env, time.Now); code != 1 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "Shell(git:*)") {
+		t.Errorf("json check exit=%d out=%s err=%s", code, out.String(), errout.String())
+	}
+	if os.Geteuid() != 0 {
+		dir := filepath.Join(home, ".cursor")
+		if err := os.Chmod(dir, 0500); err != nil {
+			t.Fatal(err)
+		}
 		out.Reset()
 		errout.Reset()
-		var code int
-		if check {
-			code = checkHarnessDrift(t.Context(), cfg, "", false, &out, &errout, client, harness.Default, env, time.Now)
-		} else {
-			code = syncHarnessBundle(t.Context(), cfg, "", false, false, &out, &errout, client, harness.Default, env, time.Now)
+		code := syncHarnessBundle(t.Context(), cfg, "", false, false, &out, &errout, client, harness.Default, env, time.Now)
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
 		}
-		if code == 0 || !strings.Contains(errout.String(), "cursor: stale_allow") || !strings.Contains(out.String(), "Shell(git:*)") {
-			t.Errorf("check=%v exit=%d out=%s stderr=%s", check, code, out.String(), errout.String())
+		if code != 1 || !strings.Contains(out.String(), "Shell(git:*)") || !strings.Contains(out.String(), filepath.Join(dir, "cli-config.json")) || !strings.Contains(out.String(), "by hand") {
+			t.Errorf("failed removal exit=%d out=%s err=%s", code, out.String(), errout.String())
 		}
 	}
 	out.Reset()
 	errout.Reset()
-	if code := checkHarnessDrift(t.Context(), cfg, "", true, &out, &errout, client, harness.Default, env, time.Now); code == 0 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "Shell(git:*)") {
-		t.Errorf("json check exit=%d out=%s err=%s", code, out.String(), errout.String())
+	if code := syncHarnessBundle(t.Context(), cfg, "", false, false, &out, &errout, client, harness.Default, env, time.Now); code != 0 || !strings.Contains(out.String(), "removed old allow rule Shell(git:*)") {
+		t.Errorf("sync exit=%d out=%s err=%s", code, out.String(), errout.String())
+	}
+	out.Reset()
+	errout.Reset()
+	if code := checkHarnessDrift(t.Context(), cfg, "", true, &out, &errout, client, harness.Default, env, time.Now); code != 0 || !json.Valid(out.Bytes()) || strings.Contains(out.String(), "Shell(git:*)") {
+		t.Errorf("clean check exit=%d out=%s err=%s", code, out.String(), errout.String())
 	}
 }
 
@@ -416,5 +429,157 @@ func TestSyncFailureDetailsExcludeSensitiveMessages(t *testing.T) {
 		if got != tc.want || strings.Contains(got, "sensitive") {
 			t.Errorf("detail=%q want=%q", got, tc.want)
 		}
+	}
+}
+
+// These JSON ledgers and native stores use the shape written by v0.10.3.
+func TestHarnessSyncV0103Upgrade(t *testing.T) {
+	tests := []struct {
+		name      string
+		cursor    bool
+		bundles   []string
+		versions  []int
+		wantDeny  bool
+		keepAllow bool
+	}{
+		{name: "drop legacy allow", bundles: []string{`[]`}, versions: []int{2}},
+		{name: "legacy allow becomes deny", bundles: []string{`[{"id":"p","src_pattern":"*","dst_pattern":"shell:lint","effect":"deny","enabled":true}]`}, versions: []int{2}, wantDeny: true},
+		{name: "two policy changes", bundles: []string{`[{"id":"p","src_pattern":"*","dst_pattern":"shell:lint","effect":"permit","enabled":true}]`, `[{"id":"p","src_pattern":"*","dst_pattern":"shell:lint","effect":"deny","enabled":true}]`, `[]`}, versions: []int{2, 3, 4}},
+		{name: "cursor old bundle", cursor: true, bundles: []string{`[{"id":"p","src_pattern":"*","dst_pattern":"shell:git","effect":"deny","enabled":true},{"id":"q","src_pattern":"*","dst_pattern":"shell:helm upgrade","effect":"deny","enabled":true}]`}, versions: []int{2}},
+		{name: "cursor permitted allow", cursor: true, bundles: []string{`[{"id":"p","src_pattern":"*","dst_pattern":"shell:git","effect":"permit","enabled":true},{"id":"q","src_pattern":"*","dst_pattern":"shell:helm upgrade","effect":"deny","enabled":true}]`}, versions: []int{2}, keepAllow: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			env := harness.Env{Home: home, Getenv: func(string) string { return "" }, Getwd: func() (string, error) { return home, nil }}
+			kind := "opencode"
+			path := filepath.Join(home, ".config", "opencode", "opencode.json")
+			config := `{"permission":{"bash":{"lint":"allow","lint *":"allow","usercmd":"allow"}}}`
+			allow := "lint"
+			if tc.cursor {
+				kind = "cursor"
+				path = filepath.Join(home, ".cursor", "cli-config.json")
+				config = `{"permissions":{"allow":["Shell(git:*)","Shell(git:*)","Shell(usercmd:*)"],"deny":[]}}`
+				allow = "Shell(git:*)"
+			}
+			ledgerPath := filepath.Join(home, ".config", "kei", "harness-sync", kind+".json")
+			for _, dir := range []string{filepath.Dir(path), filepath.Dir(ledgerPath)} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// v0.10.3 keeps only the backup from its most recent write; it can
+			// already contain the old managed allow after two earlier syncs.
+			if tc.name == "two policy changes" {
+				if err := os.WriteFile(path+".kei-backup-20261219T000000.000000000Z", []byte(config), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			expiry := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			digest := sha256.Sum256([]byte(config))
+			ledger := map[string]any{"harness_id": kind, "kind": kind, "bundle_version": 1, "bundle_digest": "sha256:" + strings.Repeat("a", 64), "not_after": expiry, "files": map[string]any{path: map[string]any{"hash": fmt.Sprintf("%x", digest), "content": []byte(config), "allow_entries": []string{allow}}}}
+			data, err := json.Marshal(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(ledgerPath, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			version := 1
+			policies := `[]`
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				body := `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+				if req.URL.Path != "/api/v1/runtime/whoami" {
+					body = fmt.Sprintf(`{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":%d,"policy_revision":%d,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":%q,"harnesses":[],"policy_set":{"policies":%s}}`, version, version, expiry, policies)
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			cfg := runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}
+			for i := range tc.bundles {
+				version, policies = tc.versions[i], tc.bundles[i]
+				var first, firstLedger []byte
+				for run := 0; run < 2; run++ {
+					var out, errout bytes.Buffer
+					code := syncHarnessBundle(t.Context(), cfg, "", false, false, &out, &errout, client, harness.Default, env, time.Now)
+					if code != 0 {
+						t.Errorf("version %d run %d exit=%d stderr=%s", version, run, code, errout.String())
+						break
+					}
+					got, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ledgerData, readErr := os.ReadFile(ledgerPath)
+					if readErr != nil {
+						t.Fatal(readErr)
+					}
+					if run == 0 {
+						first, firstLedger = got, ledgerData
+					} else if !bytes.Equal(first, got) || !bytes.Equal(firstLedger, ledgerData) || strings.Contains(out.String(), "removed old allow rule") {
+						t.Errorf("version %d repeat changed config, ledger, or removal notices", version)
+					}
+					if tc.cursor {
+						if strings.Contains(string(got), `"Shell(git:*)"`) != tc.keepAllow {
+							t.Errorf("version %d cursor allow incorrect: %s", version, got)
+						}
+					} else if policies == `[]` {
+						if strings.Contains(string(got), `"lint`) {
+							t.Errorf("version %d legacy allow persisted: %s", version, got)
+						}
+					}
+					if !strings.Contains(string(got), "usercmd") {
+						t.Errorf("user rule lost: %s", got)
+					}
+					if tc.wantDeny && !strings.Contains(string(got), `"lint": "deny"`) {
+						t.Errorf("deny missing: %s", got)
+					}
+					expectNotice := (tc.cursor && !tc.keepAllow) || (!tc.cursor && ((tc.name == "two policy changes" && version == 3) || (tc.name != "two policy changes" && version == 2)))
+					if run == 0 && expectNotice && !strings.Contains(out.String(), "removed old allow rule") {
+						t.Errorf("missing removal notice: %s", out.String())
+					}
+				}
+				var out, errout bytes.Buffer
+				if code := checkHarnessDrift(t.Context(), cfg, "", true, &out, &errout, client, harness.Default, env, time.Now); code != 0 {
+					t.Errorf("version %d check exit=%d out=%s stderr=%s", version, code, out.String(), errout.String())
+				}
+			}
+		})
+	}
+}
+
+type checkFailSyntheticHarness struct{ harness.Harness }
+
+func (f checkFailSyntheticHarness) Kind() string            { return "broken" }
+func (f checkFailSyntheticHarness) Detect(harness.Env) bool { return true }
+func (f checkFailSyntheticHarness) CheckDrift(harness.Env, harness.Rendered) (harness.Drift, error) {
+	return harness.Drift{}, errors.New("synthetic detail")
+}
+func TestHarnessCheckReportsToolErrorsAndContinues(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+	oc, _ := harness.Default.Get("opencode")
+	reg := harness.NewRegistry(checkFailSyntheticHarness{oc}, renderFailSyntheticHarness{oc}, oc)
+	body := `{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":1,"policy_revision":1,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","harnesses":[],"policy_set":{"policies":[]}}`
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		data := body
+		if req.URL.Path == "/api/v1/runtime/whoami" {
+			data = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	var out, stderr bytes.Buffer
+	code := checkHarnessDrift(t.Context(), runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}, "", true, &out, &stderr, client, reg, env, time.Now)
+	var report harness.DriftReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("invalid JSON: %s", out.String())
+	}
+	if code != 1 || len(report.Harnesses) != 3 || report.Harnesses[0].Kind != "broken" || report.Harnesses[0].Status != harness.DriftError || report.Harnesses[1].Kind != "bad_render" || report.Harnesses[1].Status != harness.DriftError || report.Harnesses[2].Kind != "opencode" {
+		t.Fatalf("exit=%d report=%+v stderr=%s", code, report, stderr.String())
 	}
 }

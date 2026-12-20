@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 // cursor renders Kei policy into the Cursor CLI's native permission store:
@@ -283,9 +285,7 @@ func mergeCursorPermissions(cfg []byte, allows, denies []string) ([]byte, error)
 	return marshalOrdered(root, "  ")
 }
 
-// CursorStaleAllows reports existing Kei-written allows no longer rendered
-// by the current bundle or cannot be verified against unsupported policies.
-// An unsupported render must never hide a potentially unsafe allow.
+// CursorStaleAllows identifies ledger-owned allows no longer in the bundle.
 func CursorStaleAllows(env Env, r Rendered) ([]string, error) {
 	ledgerFile := ledgerPath(env, "cursor")
 	ledgerData, err := os.ReadFile(ledgerFile)
@@ -303,8 +303,14 @@ func CursorStaleAllows(env Env, r Rendered) ([]string, error) {
 		return nil, &SyncFileError{Path: ledgerFile, Detail: "invalid ledger"}
 	}
 	path := cursorConfigPath(env)
-	record, ok := ledger.Files[path]
-	if !ok || len(record.AllowEntries) == 0 {
+	record := ledger.Files[path]
+	var candidates []string
+	for _, entry := range record.AllowEntries {
+		if !slices.Contains(r.Allows, entry) || slices.Contains(r.Denies, entry) {
+			candidates = append(candidates, entry)
+		}
+	}
+	if len(candidates) == 0 {
 		return nil, nil
 	}
 	data, err := os.ReadFile(path)
@@ -312,7 +318,7 @@ func CursorStaleAllows(env Env, r Rendered) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return candidates, err
 	}
 	var config struct {
 		Permissions struct {
@@ -320,18 +326,52 @@ func CursorStaleAllows(env Env, r Rendered) ([]string, error) {
 		} `json:"permissions"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
-		return nil, syncFileError(path, data, err)
-	}
-	present := make(map[string]bool, len(config.Permissions.Allow))
-	for _, entry := range config.Permissions.Allow {
-		present[entry] = true
+		return candidates, syncFileError(path, data, err)
 	}
 	var stale []string
-	for _, entry := range record.AllowEntries {
-		if present[entry] && (!slices.Contains(r.Allows, entry) || slices.Contains(r.Denies, entry) || len(r.NotEnforceable) > 0) {
+	for _, entry := range candidates {
+		if slices.Contains(config.Permissions.Allow, entry) {
 			stale = append(stale, entry)
 		}
 	}
 	slices.Sort(stale)
 	return stale, nil
+}
+
+// RemoveCursorStaleAllows removes only the named ledger-owned allows.
+func RemoveCursorStaleAllows(env Env, entries []string, dryRun bool, now time.Time) error {
+	if len(entries) == 0 || dryRun {
+		return nil
+	}
+	path := cursorConfigPath(env)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var config struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return syncFileError(path, data, err)
+	}
+	var occurrences []string
+	for _, entry := range config.Permissions.Allow {
+		if slices.Contains(entries, entry) {
+			occurrences = append(occurrences, entry)
+		}
+	}
+	cleaned, err := (cursor{}).removeManaged(data, occurrences, nil)
+	if err != nil {
+		return syncFileError(path, data, err)
+	}
+	if bytes.Equal(data, cleaned) {
+		return nil
+	}
+	w := newSyncWrite(now)
+	if err := w.write(path, cleaned); err != nil {
+		return w.rollback(err)
+	}
+	return w.pruneEarlier()
 }

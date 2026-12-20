@@ -632,7 +632,7 @@ func TestOpenCodePolicyHistoryEffectiveDecision(t *testing.T) {
 	}
 }
 
-func TestOpenCodeLegacyLedgerRemovesProvenManagedEntries(t *testing.T) {
+func TestOpenCodeLegacyDenyRetainsUntrackedSecondaryRules(t *testing.T) {
 	home := t.TempDir()
 	env := Env{Home: home, Getenv: func(string) string { return "" }}
 	path := filepath.Join(home, ".config", "opencode", "opencode.json")
@@ -654,9 +654,9 @@ func TestOpenCodeLegacyLedgerRemovesProvenManagedEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
-	for _, entry := range []string{"helm upgrade", "demo"} {
-		if strings.Contains(string(got), entry) {
-			t.Errorf("old Kei rule remained: %s", got)
+	for _, entry := range []string{`"helm upgrade *": "deny"`, `"demo": "deny"`} {
+		if !strings.Contains(string(got), entry) {
+			t.Errorf("untracked deny lost: %s", got)
 		}
 	}
 	if !strings.Contains(string(got), `"local": "ask"`) {
@@ -830,7 +830,7 @@ func TestOpenCodeScalarOverrideNamesChangedRule(t *testing.T) {
 	}
 }
 
-func TestOpenCodeLegacyAllowWithUnknownOwnershipFailsClosed(t *testing.T) {
+func TestOpenCodeLegacyAllowRemovedWithoutBackup(t *testing.T) {
 	home := t.TempDir()
 	env := Env{Home: home, Getenv: func(string) string { return "" }}
 	path := filepath.Join(home, ".config", "opencode", "opencode.json")
@@ -845,11 +845,136 @@ func TestOpenCodeLegacyAllowWithUnknownOwnershipFailsClosed(t *testing.T) {
 	if err := writeLedger(ledgerPath(env, "opencode"), old); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := (openCode{}).Apply(context.Background(), Rendered{BundleVersion: 2, Denies: []string{"helm upgrade"}}, ApplyOpts{Env: env, Out: &bytes.Buffer{}, Now: time.Now()}); err == nil {
-		t.Fatal("ambiguous legacy allow should fail closed")
+	var out bytes.Buffer
+	if _, err := (openCode{}).Apply(context.Background(), Rendered{BundleVersion: 2, Denies: []string{"helm upgrade"}}, ApplyOpts{Env: env, Out: &out, Now: time.Now()}); err != nil {
+		t.Fatal(err)
 	}
 	got, _ := os.ReadFile(path)
-	if !bytes.Equal(got, managed) {
-		t.Fatalf("config was changed despite error: %s", got)
+	if strings.Contains(string(got), `"allow"`) || !strings.Contains(string(got), `"helm upgrade *": "deny"`) || !strings.Contains(out.String(), "removed old allow rule") {
+		t.Fatalf("legacy allow was not replaced: %s; out=%s", got, out.String())
+	}
+}
+
+func TestOpenCodeV0103SkillAndPathAllowsRetired(t *testing.T) {
+	for _, tc := range []struct{ name, section, entry, pattern string }{{"skill", "skill", "Skill(lint)", "lint"}, {"path", "external_directory", "path:/tmp/lint", "/tmp/lint"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			env := Env{Home: home, Getenv: func(string) string { return "" }}
+			path := filepath.Join(home, ".config", "opencode", "opencode.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			config := fmt.Sprintf(`{"permission":{%q:{%q:"allow","user-rule":"allow"}}}`, tc.section, tc.pattern)
+			if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+				t.Fatal(err)
+			}
+			legacy := syncLedger{HarnessID: "opencode", Kind: "opencode", Bundle: 1, Files: map[string]fileLedger{path: {Content: []byte(config), AllowEntries: []string{tc.entry}}}}
+			if err := writeLedger(ledgerPath(env, "opencode"), legacy); err != nil {
+				t.Fatal(err)
+			}
+			var first []byte
+			for run := 0; run < 2; run++ {
+				var out bytes.Buffer
+				r := Rendered{BundleVersion: 2}
+				if _, err := (openCode{}).Apply(context.Background(), r, ApplyOpts{Env: env, Out: &out, Now: time.Now()}); err != nil {
+					t.Fatal(err)
+				}
+				data, _ := os.ReadFile(path)
+				if run == 0 {
+					first = data
+					if !strings.Contains(out.String(), "removed old allow rule "+tc.pattern) {
+						t.Fatalf("missing notice: %s", out.String())
+					}
+				} else if !bytes.Equal(first, data) {
+					t.Fatalf("repeat changed config: %s", data)
+				}
+				if strings.Contains(string(data), `"`+tc.pattern+`"`) || !strings.Contains(string(data), "user-rule") {
+					t.Fatalf("incorrect rules: %s", data)
+				}
+				if drift, err := CheckDrift(openCode{}, env, r); err != nil || drift.Status != DriftInSync {
+					t.Fatalf("drift=%+v err=%v", drift, err)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenCodeV0103ExpiredLedgerRemovesAllowAndWildcard(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte(`{"permission":{"bash":{"lint":"allow","lint *":"allow","usercmd":"allow"}}}`)
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	legacy := syncLedger{HarnessID: "opencode", Kind: "opencode", Bundle: 1, NotAfter: time.Now().Add(-time.Hour), Files: map[string]fileLedger{path: {Content: config, AllowEntries: []string{"lint"}}}}
+	if err := writeLedger(ledgerPath(env, "opencode"), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRegistry(openCode{}).ExpireEntries(env, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if strings.Contains(string(got), "lint") || !strings.Contains(string(got), "usercmd") {
+		t.Fatalf("wrong rules after expiry: %s", got)
+	}
+}
+
+func TestOpenCodeCurrentLedgerExpiryRetainsDeniesAndUserAllows(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"permission":{"bash":{"usercmd":"allow"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := Rendered{BundleVersion: 1, NotAfter: time.Now().Add(-time.Hour), Allows: []string{"lint"}, Denies: []string{"rm"}}
+	if _, err := (openCode{}).Apply(context.Background(), r, ApplyOpts{Env: env, Out: &bytes.Buffer{}, Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := NewRegistry(openCode{}).ExpireEntriesWithOutput(env, time.Now(), &out); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	if strings.Contains(string(data), "lint") || !strings.Contains(string(data), `"rm": "deny"`) || !strings.Contains(string(data), `"usercmd": "allow"`) || !strings.Contains(out.String(), "removed old allow rule lint") {
+		t.Fatalf("wrong expiry config: %s; out=%s", data, out.String())
+	}
+}
+
+func TestExpiredToolFailureDoesNotStopOtherExpiry(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	bad := filepath.Join(home, ".claude", "settings.json")
+	good := filepath.Join(home, ".config", "opencode", "opencode.json")
+	for _, path := range []string{bad, good} {
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(bad, []byte(`{"permissions":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte(`{"permission":{"bash":{"lint":"allow","lint *":"allow"}}}`)
+	if err := os.WriteFile(good, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ kind, path, entry string }{{"claude_code", bad, "Bash(git:*)"}, {"opencode", good, "lint"}} {
+		ledger := syncLedger{HarnessID: tc.kind, Kind: tc.kind, NotAfter: time.Now().Add(-time.Hour), Files: map[string]fileLedger{tc.path: {AllowEntries: []string{tc.entry}}}}
+		if err := writeLedger(ledgerPath(env, tc.kind), ledger); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := NewRegistry(claudeCode{}, openCode{}).ExpireEntries(env, time.Now()); err == nil {
+		t.Error("expected error for malformed Claude file")
+	}
+	got, _ := os.ReadFile(good)
+	if strings.Contains(string(got), "lint") {
+		t.Fatalf("other tool not processed: %s", got)
 	}
 }
