@@ -110,6 +110,19 @@ func connectRetryCommand(id, workspace string, workspaceSet, noBrowser bool) str
 	return retry
 }
 
+// connectCheckCommand builds the command that shows whether the user's own
+// approval actually landed: `kei connectors get` prints the connector's
+// State (connected / needs reconnect). Workspace handling mirrors
+// connectRetryCommand: the flag only when the user passed it, quoted when a
+// shell would treat it specially (HAI-1483).
+func connectCheckCommand(id, workspace string, workspaceSet bool) string {
+	check := "kei connectors get " + id
+	if workspaceSet && workspace != "" {
+		check += " --workspace " + shellQuoteArgument(workspace)
+	}
+	return check
+}
+
 // connectPollInterval is the delay between connection-status polls, overridden
 // in tests.
 var connectPollInterval = 2 * time.Second
@@ -664,11 +677,14 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// On interrupt: restore default handling first so a second signal kills
-	// the command the normal way, then explain what happened (HAI-1483).
+	// the command the normal way, then explain what happened. The wording
+	// makes no claim about whether the user approved: they may have clicked
+	// through just before interrupting (HAI-1483).
 	stopped := func() int {
 		stop()
+		check := connectCheckCommand(id, ws.value, workspaceSet)
 		retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-		return fail(fmt.Errorf("stopped before the browser approval: the link was never approved. Try again with: %s", retry))
+		return fail(fmt.Errorf("stopped before Kei saw your approval. If you already approved, check with: %s. Otherwise try again with: %s", check, retry))
 	}
 	// The first poll's value is the baseline: it is the user's OAuth
 	// connection status when the command started, which is not news
@@ -682,10 +698,14 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			if ctx.Err() != nil {
 				return stopped()
 			}
-			// The poll itself failed (network timeout, connection reset):
-			// the approval never happened, so end with the retry command too.
+			// The poll itself failed (network timeout, connection reset, a
+			// 401 or 403). Kei could not confirm the approval either way, and
+			// the user may already have approved. The console's own message
+			// comes first — a "run kei login" hint must not be hidden by the
+			// retry command (HAI-1483).
+			check := connectCheckCommand(id, ws.value, workspaceSet)
 			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-			return fail(fmt.Errorf("%v: the link was never approved. Try again with: %s", err, retry))
+			return fail(fmt.Errorf("%v: Kei could not confirm the approval. If you already approved, check with: %s. Otherwise try again with: %s", err, check, retry))
 		}
 		var pollResult struct {
 			Status       string `json:"status"`
@@ -710,7 +730,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 
 		if time.Now().After(deadline) {
 			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-			return fail(fmt.Errorf("timed out waiting for you to approve the connection in the browser: the link was never approved. Try again with: %s", retry))
+			return fail(fmt.Errorf("Kei saw no approval within %s. Try again with: %s", connectWaitHint(connectPollMaxDuration), retry))
 		}
 		// A status line per poll drowned the one thing the user had to do
 		// (HAI-1483). Print only a change from the first poll, and on stderr
@@ -723,8 +743,9 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			_, _ = fmt.Fprintf(stderr, "Status: %s\n", pollResult.Status)
 		}
 		if !connectWait(ctx, connectPollInterval) {
-			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
-			return fail(fmt.Errorf("stopped before the browser approval: the link was never approved. Try again with: %s", retry))
+			// Interrupted between polls: same wording and second-signal
+			// handling as an interrupt during a poll request.
+			return stopped()
 		}
 	}
 }

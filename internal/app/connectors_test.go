@@ -1087,13 +1087,14 @@ func TestConnectorsConnectTimeout(t *testing.T) {
 	defer func() { connectPollMaxDuration = origTimeout }()
 
 	code, _, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--workspace", "Main", "--no-browser")
-	if code != 1 || !strings.Contains(stderr, "timed out") {
+	if code != 1 || !strings.Contains(stderr, "saw no approval") {
 		t.Fatalf("exit = %d stderr=%q", code, stderr)
 	}
-	// The timeout must say the link was never approved and give the exact
-	// retry command (HAI-1483).
+	// The timeout must say Kei saw no approval and give the exact retry
+	// command; it makes no claim about whether the user approved (HAI-1483).
+	// The duration reflects the configured wait, stubbed short for speed.
 	for _, want := range []string{
-		"never approved",
+		"Kei saw no approval within",
 		"kei connectors connect " + testConnectorID + " --workspace Main --no-browser",
 	} {
 		if !strings.Contains(stderr, want) {
@@ -1417,8 +1418,9 @@ func runInterruptedConnect(t *testing.T, server *httptest.Server, store *memoryC
 		t.Fatalf("interrupt took %s, want under 2s", elapsed)
 	}
 	for _, want := range []string{
-		"never approved",
-		"Try again with: kei connectors connect " + testConnectorID,
+		"stopped before Kei saw your approval",
+		"If you already approved, check with: kei connectors get " + testConnectorID,
+		"Otherwise try again with: kei connectors connect " + testConnectorID,
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
@@ -1432,8 +1434,9 @@ func runInterruptedConnect(t *testing.T, server *httptest.Server, store *memoryC
 
 // TestConnectorsConnectInterruptCancelsHungFirstPoll: SIGINT while the first
 // poll request hangs must cancel the request at once, print the
-// never-approved hint and retry command, and leave non-zero (HAI-1483 review
-// blocker: the signal was acted on only after the request ended, up to 30s).
+// approval-uncertain hint with the check and retry commands, and leave
+// non-zero (HAI-1483 review blocker: the signal was acted on only after the
+// request ended, up to 30s).
 func TestConnectorsConnectInterruptCancelsHungFirstPoll(t *testing.T) {
 	pollStarted := make(chan struct{}, 1)
 	_, server, store := newHangingConnectConsole(t, 0, pollStarted)
@@ -1463,8 +1466,8 @@ func TestConnectorsConnectSIGTERMCancelsHungFirstPoll(t *testing.T) {
 }
 
 // TestConnectorsConnectHungPollTimeoutGetsRetryCommand: a poll that fails on
-// its own (network timeout, no signal) must also end with the never-approved
-// hint and retry command, not only the raw error.
+// its own (network timeout, no signal) must also end with the
+// approval-uncertain hint and retry command, not only the raw error.
 func TestConnectorsConnectHungPollTimeoutGetsRetryCommand(t *testing.T) {
 	_, server, store := newHangingConnectConsole(t, 0, nil)
 	server.Client().Timeout = 150 * time.Millisecond // the client itself gives up
@@ -1479,12 +1482,63 @@ func TestConnectorsConnectHungPollTimeoutGetsRetryCommand(t *testing.T) {
 		t.Fatalf("timed-out poll took %s, want under 2s", elapsed)
 	}
 	for _, want := range []string{
-		"never approved",
-		"Try again with: kei connectors connect " + testConnectorID,
+		"Kei could not confirm the approval",
+		"If you already approved, check with: kei connectors get " + testConnectorID,
+		"Otherwise try again with: kei connectors connect " + testConnectorID,
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
 		}
+	}
+}
+
+// TestConnectorsConnectFailedPollKeepsStatusMessageFirst: a poll answered
+// 401 or 403 keeps the console's own message (such as "run kei login")
+// first; the approval hint and the retry command must not hide it
+// (HAI-1483 review).
+func TestConnectorsConnectFailedPollKeepsStatusMessageFirst(t *testing.T) {
+	cases := []struct {
+		status    int
+		apiStatus string
+		message   string
+	}{
+		{http.StatusUnauthorized, "UNAUTHENTICATED", "not logged in; run kei login first"},
+		{http.StatusForbidden, "PERMISSION_DENIED", "you must be an organization admin for your logged-in organization"},
+	}
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("HTTP %d", tc.status), func(t *testing.T) {
+			_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+				switch {
+				case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors/"+testConnectorID:
+					_, _ = w.Write([]byte(`{"id":"` + testConnectorID + `","status":"active","capabilities":[{"name":"issue.read"}]}`))
+				case r.Method == http.MethodPost && strings.HasSuffix(r.Path, ":connect"):
+					_, _ = w.Write([]byte(`{"auth_url":"https://auth.example.test/oauth?state=s","provider":"linear"}`))
+				case r.Method == http.MethodGet && strings.HasSuffix(r.Path, ":connect"):
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(`{"error":{"code":` + fmt.Sprint(tc.status) + `,"status":"` + tc.apiStatus + `","message":"` + tc.message + `"}}`))
+				default:
+					t.Errorf("unexpected request %s %s", r.Method, r.Path)
+					http.Error(w, "unexpected", http.StatusNotFound)
+				}
+			})
+			store.token = workspaceTestToken()
+			code, _, stderr := runConnectors(t, server, store, "", "connect", testConnectorID, "--no-browser")
+			if code == 0 {
+				t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
+			}
+			if !strings.Contains(stderr, tc.message) {
+				t.Fatalf("stderr missing the console's own message %q:\n%s", tc.message, stderr)
+			}
+			if !strings.Contains(stderr, "Kei could not confirm the approval") {
+				t.Fatalf("stderr missing the approval-uncertain wording:\n%s", stderr)
+			}
+			if !strings.Contains(stderr, "check with: kei connectors get "+testConnectorID) {
+				t.Fatalf("stderr missing the check command:\n%s", stderr)
+			}
+			if before, retryAt := strings.Index(stderr, tc.message), strings.Index(stderr, "Otherwise try again with:"); before < 0 || retryAt < 0 || before > retryAt {
+				t.Fatalf("the console's own message must come before the retry hint:\n%s", stderr)
+			}
+		})
 	}
 }
 
@@ -1503,8 +1557,9 @@ func TestConnectorsConnectInterruptHintOnSignal(t *testing.T) {
 		t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
 	}
 	for _, want := range []string{
-		"never approved",
-		"Try again with: kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser",
+		"stopped before Kei saw your approval",
+		"If you already approved, check with: kei connectors get " + testConnectorID + " --workspace 'My Team'",
+		"Otherwise try again with: kei connectors connect " + testConnectorID + " --workspace 'My Team' --no-browser",
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
@@ -1533,8 +1588,9 @@ func TestConnectorsConnectHandlesSIGTERM(t *testing.T) {
 		t.Fatalf("exit = 0, want non-zero; stderr=%s", stderr)
 	}
 	for _, want := range []string{
-		"never approved",
-		"Try again with: kei connectors connect " + testConnectorID,
+		"stopped before Kei saw your approval",
+		"If you already approved, check with: kei connectors get " + testConnectorID,
+		"Otherwise try again with: kei connectors connect " + testConnectorID,
 	} {
 		if !strings.Contains(stderr, want) {
 			t.Fatalf("stderr missing %q:\n%s", want, stderr)
