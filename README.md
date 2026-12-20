@@ -730,30 +730,6 @@ kei access grant get GRANT_ID --workspace Main
 kei access grant revoke GRANT_ID --workspace Main --yes
 ```
 
-## Show and change organization settings
-
-`kei org get` shows your organization and its runtime update policy, and
-`kei org update` changes the policy. `--desired-runtime-release` is the oldest
-kei-proxy version that counts as up to date (`none` for no minimum). With
-`--runtime-update-mode report`, admins see which runtimes are older; `notify`
-also shows a notice to people on those runtimes. Neither installs anything. To
-rename the organization, use the console.
-
-`kei org settings` shows or changes audit escrow. With escrow on, Kei may add a
-key that Kei holds to new audit records, so that Kei can decrypt the tool-call
-arguments in them. It is off by default, and turning it on needs at least one
-active key of your own (`kei audit keys create`).
-
-```sh
-kei org get
-kei org update --desired-runtime-release 0.22.0 --runtime-update-mode notify
-kei org settings get
-kei org settings update --audit-escrow off
-```
-
-Both updates say what changes and for whom, and ask first; pass `--yes` in
-scripts. They need an organization owner or admin.
-
 ## Manage invitations
 
 List the organization's invitations. Every row shows the invitation ID, the
@@ -778,6 +754,30 @@ kei invitations revoke INVITATION_ID --yes
 ```
 
 Creating invitations is not a CLI command; send them from the console.
+
+## Show and change organization settings
+
+`kei org get` shows your organization and its runtime update policy, and
+`kei org update` changes the policy. `--desired-runtime-release` is the oldest
+kei-proxy version that counts as up to date (`none` for no minimum). With
+`--runtime-update-mode report`, admins see which runtimes are older; `notify`
+also shows a notice to people on those runtimes. Neither installs anything. To
+rename the organization, use the console.
+
+`kei org settings` shows or changes audit escrow. With escrow on, Kei may add a
+key that Kei holds to new audit records, so that Kei can decrypt the tool-call
+arguments in them. It is off by default, and turning it on needs at least one
+active key of your own (`kei audit keys create`).
+
+```sh
+kei org get
+kei org update --desired-runtime-release 0.22.0 --runtime-update-mode notify
+kei org settings get
+kei org settings update --audit-escrow off
+```
+
+Both updates say what changes and for whom, and ask first; pass `--yes` in
+scripts. They need an organization owner or admin.
 
 ## Sync your Entra directory
 
