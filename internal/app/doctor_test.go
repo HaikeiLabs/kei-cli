@@ -712,3 +712,213 @@ func TestDoctorRejectsArguments(t *testing.T) {
 		t.Fatalf("exit %d, want 2", code)
 	}
 }
+
+// --- HAI-1522: kei doctor compares the service's OpenCode config env with
+// the invoking shell's.
+
+const doctorTestDefaultConfigPath = "/home/test/.config/kei/config.yaml"
+
+// doctorTestPlist builds a launchd definition with the given --config path
+// and extra EnvironmentVariables pairs.
+func doctorTestPlist(configPath, extraEnv string) []byte {
+	return []byte(`<plist version="1.0">
+<dict>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/kei</string>
+		<string>runtime</string>
+		<string>heartbeat</string>
+		<string>--config</string>
+		<string>` + configPath + `</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin</string>
+` + extraEnv + `	</dict>
+</dict>
+</plist>`)
+}
+
+// doctorTestUnit builds a systemd user unit with the given --config path and
+// extra Environment= lines.
+func doctorTestUnit(configPath, extraEnv string) []byte {
+	return []byte(`[Unit]
+Description=Kei Runtime Service
+
+[Service]
+Type=simple
+ExecStart=/opt/kei runtime heartbeat --config ` + configPath + `
+` + extraEnv + `Restart=always
+`)
+}
+
+// serviceConfigEnvProbes builds doctor probes for the service config env
+// check: goos, the definition (nil = no service installed) and the shell env.
+func serviceConfigEnvProbes(t *testing.T, goos string, definition []byte, env map[string]string) doctorProbes {
+	t.Helper()
+	p := fakeDoctorProbes(t, nil)
+	p.goos = goos
+	p.getenv = func(key string) string { return env[key] }
+	files := map[string][]byte{}
+	if definition != nil {
+		files[serviceDefinitionPathFor(goos)] = definition
+	}
+	p.readFile = func(path string) ([]byte, error) {
+		if b, ok := files[path]; ok {
+			return b, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	return p
+}
+
+func TestCheckServiceConfigEnv(t *testing.T) {
+	plistEnvPair := func(key, value string) string {
+		return "\t\t<key>" + key + "</key>\n\t\t<string>" + value + "</string>\n"
+	}
+	oldEnv := plistEnvPair("XDG_CONFIG_HOME", "/old-xdg") + plistEnvPair("OPENCODE_CONFIG", "/old-oc.json")
+	newEnv := map[string]string{"XDG_CONFIG_HOME": "/new-xdg", "OPENCODE_CONFIG": "/new-oc.json"}
+
+	tests := []struct {
+		name       string
+		goos       string
+		definition []byte
+		env        map[string]string
+		wantOK     bool
+		wantStatus string
+		wantFix    string
+		wantIn     []string
+	}{
+		{
+			name:       "warns when the service records different values",
+			goos:       "darwin",
+			definition: doctorTestPlist(doctorTestDefaultConfigPath, oldEnv),
+			env:        newEnv,
+			wantOK:     true,
+			wantStatus: doctorWarn,
+			wantFix:    "kei runtime service install",
+			wantIn:     []string{"XDG_CONFIG_HOME", "/old-xdg", "/new-xdg", "OPENCODE_CONFIG", "/old-oc.json", "/new-oc.json"},
+		},
+		{
+			name:       "warns when the service does not record the shell value",
+			goos:       "darwin",
+			definition: doctorTestPlist(doctorTestDefaultConfigPath, ""),
+			env:        map[string]string{"XDG_CONFIG_HOME": "/new-xdg"},
+			wantOK:     true,
+			wantStatus: doctorWarn,
+			wantFix:    "kei runtime service install",
+			wantIn:     []string{"XDG_CONFIG_HOME", "not recorded", "/new-xdg"},
+		},
+		{
+			name:       "no warning when the shell sets neither variable",
+			goos:       "darwin",
+			definition: doctorTestPlist(doctorTestDefaultConfigPath, oldEnv),
+			env:        map[string]string{},
+			wantOK:     true,
+			wantStatus: doctorPass,
+		},
+		{
+			name:       "passes when values match",
+			goos:       "darwin",
+			definition: doctorTestPlist(doctorTestDefaultConfigPath, oldEnv),
+			env:        map[string]string{"XDG_CONFIG_HOME": "/old-xdg", "OPENCODE_CONFIG": "/old-oc.json"},
+			wantOK:     true,
+			wantStatus: doctorPass,
+		},
+		{
+			name:       "a relative shell value gets no warning",
+			goos:       "darwin",
+			definition: doctorTestPlist(doctorTestDefaultConfigPath, oldEnv),
+			env:        map[string]string{"XDG_CONFIG_HOME": "relative/xdg"},
+			wantOK:     true,
+			wantStatus: doctorPass,
+		},
+		{
+			name:       "skips when no service is installed",
+			goos:       "darwin",
+			definition: nil,
+			env:        newEnv,
+			wantOK:     false,
+		},
+		{
+			name:       "fix includes --config for a custom config path",
+			goos:       "darwin",
+			definition: doctorTestPlist("/opt/custom/kei.yaml", oldEnv),
+			env:        map[string]string{"XDG_CONFIG_HOME": "/new-xdg"},
+			wantOK:     true,
+			wantStatus: doctorWarn,
+			wantFix:    "kei runtime service install --config /opt/custom/kei.yaml",
+		},
+		{
+			name:       "falls back to the plain command when the definition has no --config",
+			goos:       "darwin",
+			definition: []byte("<plist><dict><key>EnvironmentVariables</key><dict><key>XDG_CONFIG_HOME</key><string>/old-xdg</string></dict></dict></plist>"),
+			env:        map[string]string{"XDG_CONFIG_HOME": "/new-xdg"},
+			wantOK:     true,
+			wantStatus: doctorWarn,
+			wantFix:    "kei runtime service install",
+		},
+		{
+			name:       "parses a systemd unit",
+			goos:       "linux",
+			definition: doctorTestUnit(doctorTestDefaultConfigPath, "Environment=\"XDG_CONFIG_HOME=/old-xdg\"\n"),
+			env:        map[string]string{"XDG_CONFIG_HOME": "/new-xdg"},
+			wantOK:     true,
+			wantStatus: doctorWarn,
+			wantFix:    "kei runtime service install",
+			wantIn:     []string{"XDG_CONFIG_HOME", "/old-xdg", "/new-xdg"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := serviceConfigEnvProbes(t, tt.goos, tt.definition, tt.env)
+			r, ok := checkServiceConfigEnv(p)
+			if ok != tt.wantOK {
+				t.Fatalf("ok = %v, want %v", ok, tt.wantOK)
+			}
+			if !tt.wantOK {
+				return
+			}
+			if r.Status != tt.wantStatus {
+				t.Fatalf("status = %s, want %s (detail: %s)", r.Status, tt.wantStatus, r.Detail)
+			}
+			for _, want := range tt.wantIn {
+				if !strings.Contains(r.Detail, want) {
+					t.Fatalf("detail missing %q: %s", want, r.Detail)
+				}
+			}
+			if tt.wantStatus == doctorWarn && r.Fix != tt.wantFix {
+				t.Fatalf("fix = %q, want %q", r.Fix, tt.wantFix)
+			}
+			if tt.wantStatus == doctorPass && r.Fix != "" {
+				t.Fatalf("pass must not carry a fix, got %q", r.Fix)
+			}
+		})
+	}
+}
+
+func TestRunDoctorServiceConfigEnv(t *testing.T) {
+	t.Run("mismatch warns with the fix command", func(t *testing.T) {
+		var out bytes.Buffer
+		definition := doctorTestPlist(doctorTestDefaultConfigPath, "\t\t<key>XDG_CONFIG_HOME</key>\n\t\t<string>/old-xdg</string>\n")
+		p := serviceConfigEnvProbes(t, "darwin", definition, map[string]string{"XDG_CONFIG_HOME": "/new-xdg"})
+		code := runDoctor(p, &out)
+		if code != 0 {
+			t.Fatalf("a WARN must not fail doctor, exit %d:\n%s", code, out.String())
+		}
+		if !strings.Contains(out.String(), "WARN  service config env:") || !strings.Contains(out.String(), "fix: kei runtime service install") {
+			t.Fatalf("output:\n%s", out.String())
+		}
+	})
+	t.Run("no service prints nothing", func(t *testing.T) {
+		var out bytes.Buffer
+		p := serviceConfigEnvProbes(t, "darwin", nil, map[string]string{"XDG_CONFIG_HOME": "/new-xdg"})
+		runDoctor(p, &out)
+		if strings.Contains(out.String(), "service config env") {
+			t.Fatalf("check must be skipped without a service:\n%s", out.String())
+		}
+	})
+}

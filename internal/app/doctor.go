@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -280,6 +281,9 @@ func runDoctor(p doctorProbes, stdout io.Writer) int {
 	var results []doctorResult
 	service := checkRuntimeService(p)
 	results = append(results, service)
+	if r, ok := checkServiceConfigEnv(p); ok {
+		results = append(results, r)
+	}
 	results = append(results, checkHeartbeat(p, service))
 	results = append(results, checkStaleProcess(p))
 	results = append(results, checkStaleServeProcess(p))
@@ -335,6 +339,94 @@ func checkRuntimeService(p doctorProbes) doctorResult {
 	}
 	r.Status, r.Detail = doctorPass, name+" installed, loaded, starts at login"
 	return r
+}
+
+var (
+	// plistConfigArgRe reads the --config argument out of the runtime
+	// service plist's ProgramArguments.
+	plistConfigArgRe = regexp.MustCompile(`<string>--config</string>\s*<string>([^<]*)</string>`)
+	// unitConfigArgRe reads the --config argument out of the systemd unit's
+	// ExecStart line.
+	unitConfigArgRe = regexp.MustCompile(`(?m)^ExecStart=.*[ \t]--config[ \t]+(\S+)`)
+)
+
+// serviceInstallFixCommand returns the kei runtime service install command
+// that rewrites the definition while keeping its current config path: the
+// default config path needs no flag, any other path needs --config. When the
+// definition carries no readable --config argument the service resolves the
+// default, so the plain command is right.
+func serviceInstallFixCommand(p doctorProbes, definition []byte) string {
+	configPath := ""
+	if m := plistConfigArgRe.FindSubmatch(definition); m != nil {
+		configPath = xmlUnescape(string(m[1]))
+	} else if m := unitConfigArgRe.FindSubmatch(definition); m != nil {
+		configPath = string(m[1])
+	}
+	if configPath == "" || configPath == p.configPath {
+		return "kei runtime service install"
+	}
+	return "kei runtime service install --config " + configPath
+}
+
+// checkServiceConfigEnv warns when the installed service definition records a
+// different XDG_CONFIG_HOME or OPENCODE_CONFIG than the invoking shell has:
+// the background policy sync would then update a different OpenCode config
+// than the one the shell's OpenCode reads (HAI-1522). Only variables the
+// shell sets to an absolute path are compared — a shell with a relative
+// value, with neither variable, or without an installed service gets no
+// warning. ok is false, and the check prints nothing, when no service
+// definition exists for the platform.
+func checkServiceConfigEnv(p doctorProbes) (doctorResult, bool) {
+	r := doctorResult{Name: "service config env"}
+	path := serviceDefinitionPathFor(p.goos)
+	if path == "" {
+		return r, false
+	}
+	definition, err := p.readFile(path)
+	if err != nil {
+		return r, false // no service installed
+	}
+	serviceEnv := map[string]string{}
+	if p.goos == "darwin" {
+		for _, e := range parsePlistEnv(definition) {
+			serviceEnv[e.Key] = e.Value
+		}
+	} else {
+		for _, e := range parseSystemdEnv(definition) {
+			serviceEnv[e.Key] = e.Value
+		}
+	}
+	var diffs []string
+	compared := false
+	for _, key := range serviceConfigEnvVars {
+		shellValue := ""
+		if p.getenv != nil {
+			shellValue = p.getenv(key)
+		}
+		if shellValue == "" || !filepath.IsAbs(shellValue) {
+			continue // unset or relative in the shell — no warning
+		}
+		compared = true
+		serviceValue, recorded := serviceEnv[key]
+		switch {
+		case !recorded:
+			diffs = append(diffs, key+" is not recorded in the service but the shell sets "+shellValue)
+		case serviceValue != shellValue:
+			diffs = append(diffs, key+" is "+serviceValue+" in the service but the shell sets "+shellValue)
+		}
+	}
+	if !compared {
+		r.Status, r.Detail = doctorPass, "shell sets neither "+serviceConfigEnvVars[0]+" nor "+serviceConfigEnvVars[1]
+		return r, true
+	}
+	if len(diffs) == 0 {
+		r.Status, r.Detail = doctorPass, "service records the same OpenCode config paths as the shell"
+		return r, true
+	}
+	r.Status = doctorWarn
+	r.Detail = strings.Join(diffs, "; ")
+	r.Fix = serviceInstallFixCommand(p, definition)
+	return r, true
 }
 
 // errHeartbeatNotAvailable is returned by heartbeatFromServer when the
