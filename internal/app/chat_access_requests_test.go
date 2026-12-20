@@ -98,3 +98,56 @@ func TestChatAccessRequestsDecideRejectsGroupsFromDifferentWorkspaces(t *testing
 		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
 	}
 }
+
+func TestChatAccessRequestTerminalOutput(t *testing.T) {
+	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/assignment-options") {
+			_, _ = w.Write([]byte(`{"workspaces":[{"id":"ws","name":"Main\u001b[31m","groups":[{"id":"g1","name":"Team\nOne"},{"id":"g2","name":""}]}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"requests":[{"id":"id","user":{"display_name":"Ada\u001b[31m","email":"a\nb"},"origin":{"workspace_name":"Main\tRoom"}}]}`))
+	})
+	var stdout, stderr bytes.Buffer
+	if code := runChatAccessRequestsCommand([]string{"list"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 0 {
+		t.Fatalf("list exit=%d: %s", code, stderr.String())
+	}
+	if out := stdout.String(); strings.Contains(out, "\x1b") || strings.Count(out, "\n") != 2 || !strings.Contains(out, "a b") || !strings.Contains(out, "Main Room") {
+		t.Errorf("unsafe list: %q", out)
+	}
+	code := runChatAccessRequestsCommand([]string{"decide", "req", "--approve", "--group", "g1", "--group", "g2"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
+	want := "Approve chat access request req and add the user to Team One, g2 in Main [31m? Pass --yes to confirm without prompting.\n"
+	if code != 2 || stderr.String() != want {
+		t.Errorf("confirmation exit=%d: %q, want %q", code, stderr.String(), want)
+	}
+}
+
+func TestChatAccessRequestGroupErrors(t *testing.T) {
+	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected write: %s", r.Method)
+		}
+		_, _ = w.Write([]byte(`{"workspaces":[{"id":"a","groups":[{"id":"g1","name":"dup"},{"id":"g2","name":"dup"}]}]}`))
+	})
+	for _, tc := range []struct{ group, want string }{
+		{"missing", `group "missing" was not found among the groups this request can be assigned to`},
+		{"dup", `2 groups are named "dup"; use the ID: g1, g2`},
+	} {
+		var stdout, stderr bytes.Buffer
+		code := runChatAccessRequestsCommand([]string{"decide", "req", "--approve", "--group", tc.group, "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
+		if code != 1 || !strings.Contains(stderr.String(), tc.want) {
+			t.Errorf("%s: exit=%d error=%q", tc.group, code, stderr.String())
+		}
+	}
+}
+
+func TestChatAccessRequestDecisionErrorIsPlain(t *testing.T) {
+	server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"message":"denied for Ada\u001b[31m"}}`))
+	})
+	var stdout, stderr bytes.Buffer
+	code := runChatAccessRequestsCommand([]string{"decide", "req", "--deny", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
+	if code != 1 || !strings.Contains(stderr.String(), "denied for Ada [31m (HTTP 403)") || strings.Contains(stderr.String(), "kei-console") {
+		t.Errorf("exit=%d stderr=%q", code, stderr.String())
+	}
+}

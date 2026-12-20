@@ -340,6 +340,40 @@ func TestGroupsMembersListOnlyServicePrincipals(t *testing.T) {
 	}
 }
 
+func TestGroupsMembersListOptionalLookupFailure(t *testing.T) {
+	for _, workspace := range []string{"", testWorkspaceID} {
+		t.Run(workspace, func(t *testing.T) {
+			server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/groups" {
+					_, _ = fmt.Fprintf(w, `[{"id":%q,"name":"Team One","workspace_id":%q,"users":[]}]`, testGroupID, workspace)
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			var out, errout bytes.Buffer
+			code := runGroupsMembersList([]string{testGroupID}, &out, &errout, server.Client(), store)
+			if code != 0 || out.String() != "No members in group Team One.\n" {
+				t.Errorf("exit=%d stdout=%q stderr=%q", code, out.String(), errout.String())
+			}
+		})
+	}
+}
+
+func TestGroupsMembersHintQuotesNames(t *testing.T) {
+	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/groups" {
+			_, _ = fmt.Fprintf(w, `[{"id":%q,"name":"Team One","users":[]}]`, testGroupID)
+			return
+		}
+		_, _ = w.Write([]byte(`{"service_principals":[{"service_principal_id":"sp"}]}`))
+	})
+	var out, errout bytes.Buffer
+	code := runGroupsMembersList([]string{testGroupID, "--workspace", testWorkspaceID}, &out, &errout, server.Client(), store)
+	if code != 0 || !strings.Contains(out.String(), "list 'Team One' --service-principals") {
+		t.Errorf("exit=%d stdout=%q stderr=%q", code, out.String(), errout.String())
+	}
+}
+
 func TestGroupsMembersListJSON(t *testing.T) {
 	_, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(testGroupsJSON()))

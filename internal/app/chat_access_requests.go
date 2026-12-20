@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -84,6 +85,7 @@ func runChatAccessRequestsDecide(args []string, stdout, stderr io.Writer, stdin 
 		GroupIDs     []string `json:"group_ids,omitempty"`
 		DenialReason string   `json:"denial_reason,omitempty"`
 	}{}
+	var assignment string
 	if *deny {
 		body.Decision = "deny"
 		body.DenialReason = *reason
@@ -92,12 +94,13 @@ func runChatAccessRequestsDecide(args []string, stdout, stderr io.Writer, stdin 
 		path := "/api/v1/organizations/" + url.PathEscape(session.orgID) + "/chat-identity-access-requests/" + url.PathEscape(pos[0]) + "/assignment-options"
 		_, payload, err := session.do(http.MethodGet, path, nil, nil)
 		if err != nil {
-			fmt.Fprintf(stderr, "chat-access-requests decide: list assignment options: %v\n", err)
+			fmt.Fprintf(stderr, "chat-access-requests decide: list assignment options: %s\n", terminalSafe(err.Error()))
 			return 1
 		}
 		var options struct {
 			Workspaces []struct {
 				ID     string `json:"id"`
+				Name   string `json:"name"`
 				Groups []struct {
 					ID   string `json:"id"`
 					Name string `json:"name"`
@@ -108,20 +111,27 @@ func runChatAccessRequestsDecide(args []string, stdout, stderr io.Writer, stdin 
 			fmt.Fprintf(stderr, "chat-access-requests decide: decode assignment options: %v\n", err)
 			return 1
 		}
+		var groupNames []string
+		var workspaceName string
 		for _, group := range groups {
-			matches := 0
-			var groupID, workspaceID string
+			var matches []string
+			var groupName, workspaceID string
 			for _, ws := range options.Workspaces {
 				for _, g := range ws.Groups {
 					if group == g.ID || group == g.Name {
-						matches++
-						groupID = g.ID
+						matches = append(matches, g.ID)
+						groupName = cmp.Or(g.Name, g.ID)
 						workspaceID = ws.ID
+						workspaceName = cmp.Or(ws.Name, ws.ID)
 					}
 				}
 			}
-			if matches != 1 {
-				fmt.Fprintf(stderr, "chat-access-requests decide: group %q has %d matches in assignment options; use a unique group ID\n", group, matches)
+			if len(matches) == 0 {
+				fmt.Fprintf(stderr, "chat-access-requests decide: group %q was not found among the groups this request can be assigned to\n", group)
+				return 1
+			}
+			if len(matches) > 1 {
+				fmt.Fprintf(stderr, "chat-access-requests decide: %d groups are named %q; use the ID: %s\n", len(matches), group, terminalSafe(strings.Join(matches, ", ")))
 				return 1
 			}
 			if body.WorkspaceID != "" && body.WorkspaceID != workspaceID {
@@ -129,18 +139,17 @@ func runChatAccessRequestsDecide(args []string, stdout, stderr io.Writer, stdin 
 				return 1
 			}
 			body.WorkspaceID = workspaceID
-			body.GroupIDs = append(body.GroupIDs, groupID)
+			body.GroupIDs = append(body.GroupIDs, matches[0])
+			groupNames = append(groupNames, groupName)
 		}
+		assignment = fmt.Sprintf(" and add the user to %s in %s", strings.Join(groupNames, ", "), workspaceName)
 	}
-	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("%s chat access request %s? Pass --yes to confirm without prompting.", strings.ToUpper(body.Decision[:1])+body.Decision[1:], pos[0])) {
+	if !confirmWrite(stdin, stderr, *yes, terminalSafe(fmt.Sprintf("%s chat access request %s%s? Pass --yes to confirm without prompting.", strings.ToUpper(body.Decision[:1])+body.Decision[1:], pos[0], assignment))) {
 		return 2
 	}
-	status, _, err := session.do(http.MethodPost, "/api/v1/chat-identity-access-requests/"+url.PathEscape(pos[0])+":decide", nil, body)
+	_, _, err = session.do(http.MethodPost, "/api/v1/chat-identity-access-requests/"+url.PathEscape(pos[0])+":decide", nil, body)
 	if err != nil {
-		fmt.Fprintf(stderr, "chat-access-requests decide: %v\n", err)
-		if status == http.StatusUnauthorized || status == http.StatusNotFound || status == http.StatusForbidden {
-			fmt.Fprintln(stderr, "The console may not yet support CLI access to this decision route (kei-console#536); verify deployment and organization admin permissions.")
-		}
+		fmt.Fprintf(stderr, "chat-access-requests decide: %s\n", terminalSafe(err.Error()))
 		return 1
 	}
 	if *jsonOutput {
@@ -184,7 +193,7 @@ func runChatAccessRequestsList(args []string, stdout, stderr io.Writer, client *
 	}
 	_, payload, err := session.do(http.MethodGet, "/api/v1/organizations/"+url.PathEscape(session.orgID)+"/chat-identity-access-requests", query, nil)
 	if err != nil {
-		fmt.Fprintf(stderr, "chat-access-requests list: %v\n", err)
+		fmt.Fprintf(stderr, "chat-access-requests list: %s\n", terminalSafe(err.Error()))
 		return 1
 	}
 	var page struct {
@@ -211,7 +220,7 @@ func runChatAccessRequestsList(args []string, stdout, stderr io.Writer, client *
 		table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(table, "ID\tUSER\tEMAIL\tPLATFORM\tWORKSPACE\tCREATED")
 		for _, r := range page.Requests {
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", r.ID, r.User.DisplayName, r.User.Email, r.Identity.Platform, r.Origin.WorkspaceName, r.CreatedAt)
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", terminalSafe(r.ID), terminalSafe(r.User.DisplayName), terminalSafe(r.User.Email), terminalSafe(r.Identity.Platform), terminalSafe(r.Origin.WorkspaceName), terminalSafe(r.CreatedAt))
 		}
 		_ = table.Flush()
 	}
