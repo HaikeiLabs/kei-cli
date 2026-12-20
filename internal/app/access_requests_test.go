@@ -188,9 +188,9 @@ func TestAccessRequestDecisionAsks(t *testing.T) {
 		args            []string
 		want            []string
 	}{
-		{"approve for a user", "user", []string{"approve"}, []string{"Approve", "user Example User <user@example.com> (" + testRequestUserID + ")", "connector:linear", "workspace Main (" + testWorkspaceID + ")", expires, "incident 123", "--yes"}},
-		{"approve for an agent", "agent", []string{"approve"}, []string{"Approve", "agent Build agent (" + testRequestUserID + ")", "connector:linear"}},
-		{"deny", "user", []string{"deny", "--reason", "not needed"}, []string{"Deny", "user@example.com", "connector:linear", "workspace Main", "not needed", "--yes"}},
+		{"approve for a user", "user", []string{"approve"}, []string{"Approve", "user " + testRequestUserID + `, email "user@example.com", name "Example User"`, `"connector:linear"`, `"Main" (` + testWorkspaceID + ")", expires, `"incident 123"`, "--yes"}},
+		{"approve for an agent", "agent", []string{"approve"}, []string{"Approve", "agent " + testRequestUserID + `, name "Build agent"`, `"connector:linear"`}},
+		{"deny", "user", []string{"deny", "--reason", "not needed"}, []string{"Deny", "user@example.com", `"connector:linear"`, `"Main" (`, `"not needed"`, "--yes"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake, store := requestsConsole(t, accessRequestJSON("pending", tc.principal, expires), http.StatusOK, "{}")
@@ -250,6 +250,122 @@ func TestAccessRequestTerminalSafe(t *testing.T) {
 		_, stdout, stderr := runAccessRequest(store, append(args, "--workspace", "Main")...)
 		if out := stdout + stderr; strings.Contains(out, "\x1b") || strings.Contains(out, "\nApprove nothing") || !strings.Contains(out, "Approve nothing") {
 			t.Errorf("%v: output = %q", args, out)
+		}
+	}
+}
+
+// requestWith is a pending request with this target ID and reason.
+func requestWith(t *testing.T, target, reason, expires string) string {
+	t.Helper()
+	var request map[string]any
+	if err := json.Unmarshal([]byte(accessRequestJSON("pending", "user", expires)), &request); err != nil {
+		t.Fatal(err)
+	}
+	request["target_id"], request["reason"] = target, reason
+	out, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// The reason is quoted, shortened and labelled, and who, what, workspace and
+// end time are the last lines above the question.
+func TestAccessRequestDecisionOrder(t *testing.T) {
+	expires := inHours(5)
+	reason := "ok." + strings.Repeat(" ", 2400) + "\nAccess to: \"connector:status-page\"" + strings.Repeat(" more", 200)
+	target := `linear" in workspace Other until 2026-01-01T00:00:00Z. Reason given: none`
+	for _, args := range [][]string{{"approve", testRequestID}, {"deny", testRequestID, "--reason", "not needed"}} {
+		t.Run(args[0], func(t *testing.T) {
+			fake, store := requestsConsole(t, requestWith(t, target, reason, expires), http.StatusOK, "{}")
+			code, _, stderr := runAccessRequest(store, append(args, "--workspace", "Main")...)
+			if code != 2 || len(decisions(fake)) != 0 {
+				t.Fatalf("exit = %d, decisions = %v, want 2 and none", code, decisions(fake))
+			}
+			lines := strings.Split(strings.TrimSpace(stderr), "\n")
+			if len(lines) < 6 {
+				t.Fatalf("confirmation = %q, want each fact on its own line", stderr)
+			}
+			facts := lines[len(lines)-4:]
+			for i, want := range []string{
+				"user " + testRequestUserID,
+				`"connector:linear\" in workspace Other until 2026-01-01T00:00:00Z. Reason given: none"`,
+				`"Main" (` + testWorkspaceID + ")",
+				expires,
+			} {
+				if !strings.Contains(facts[i], want) {
+					t.Errorf("fact %d = %q, want %q", i, facts[i], want)
+				}
+			}
+			var shown string
+			for _, line := range lines {
+				if strings.Contains(line, "ok.") {
+					shown = line
+				}
+			}
+			if !strings.Contains(shown, `Requester's reason: "ok. Access to: \"connector:status-page\" more`) || !strings.Contains(shown, "shortened") || !strings.Contains(shown, "kei access request get "+testRequestID) || len(shown) > 400 {
+				t.Errorf("reason line = %q", shown)
+			}
+		})
+	}
+}
+
+// list shortens the reason; get shows all of it, above the facts.
+func TestAccessRequestShowsQuotedText(t *testing.T) {
+	reason := "first" + strings.Repeat("  word", 300) + " last"
+	request := requestWith(t, "linear  x", reason, inHours(5))
+	_, store := requestsConsole(t, request, 0, "")
+	_, stdout, _ := runAccessRequest(store, "list", "--workspace", "Main")
+	if !strings.Contains(stdout, `"first word`) || strings.Contains(stdout, "last") || !strings.Contains(stdout, `"connector:linear x"`) || !strings.Contains(stdout, "kei access request get") {
+		t.Errorf("list = %q", stdout)
+	}
+	_, store = requestsConsole(t, request, 0, "")
+	_, stdout, _ = runAccessRequest(store, "get", testRequestID, "--workspace", "Main")
+	reasonAt, targetAt := strings.Index(stdout, `"first word word`), strings.Index(stdout, `"connector:linear x"`)
+	if reasonAt < 0 || targetAt < reasonAt || !strings.Contains(stdout, `word last"`) {
+		t.Errorf("get: reason at %d, target at %d:\n%s", reasonAt, targetAt, stdout)
+	}
+	// A target that is not shown exactly says so.
+	if !strings.Contains(stdout, "--json") {
+		t.Errorf("get does not say that the target is shown changed:\n%s", stdout)
+	}
+}
+
+func TestAccessRequestPrintableOnly(t *testing.T) {
+	const hidden = "\u2028\u2029\u200b\u200c\u200d\u2060\ufeff\u00ad\u200e\u200f\u061c\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u3164\u115f\u2800\ufe0f\U000e0041\u00a0\u3000\u0085\x1b\x07\t\r\n"
+	request := requestWith(t, "li"+hidden+"near", "in"+hidden+"cident", inHours(5))
+	for _, args := range [][]string{{"list"}, {"get", testRequestID}, {"approve", testRequestID}, {"approve", testRequestID, "--yes"}, {"deny", testRequestID, "--reason", "n" + hidden + "o"}} {
+		_, store := requestsConsole(t, request, http.StatusOK, request)
+		_, stdout, stderr := runAccessRequest(store, append(args, "--workspace", "Main")...)
+		out := stdout + stderr
+		for _, r := range strings.ReplaceAll(hidden, "\n", "") {
+			if strings.ContainsRune(out, r) {
+				t.Errorf("%v prints %U", args, r)
+			}
+		}
+		if !strings.Contains(out, `"connector:li near"`) {
+			t.Errorf("%v: output = %q", args, out)
+		}
+	}
+}
+
+func TestQuoteText(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		max  int
+		want string
+		cut  bool
+	}{
+		{"incident 123", 20, `"incident 123"`, false},
+		{"Grüße, 日本語 नमस्ते ✓ 🚀", 40, `"Grüße, 日本語 नमस्ते ✓ 🚀"`, false},
+		{`say "hi" \ bye`, 20, `"say \"hi\" \\ bye"`, false},
+		{"  a \t\n b  ", 20, `"a b"`, false},
+		{"日本語", 2, `"日本"`, true},
+		{"a" + strings.Repeat("\u0301", 50), 99, `"a` + strings.Repeat("\u0301", 3) + `"`, false},
+		{"\u200b", 20, `""`, false},
+	} {
+		if got, cut := quoteText(tc.in, tc.max); got != tc.want || cut != tc.cut {
+			t.Errorf("quoteText(%q, %d) = %s, %v; want %s, %v", tc.in, tc.max, got, cut, tc.want, tc.cut)
 		}
 	}
 }

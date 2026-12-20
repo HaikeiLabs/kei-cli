@@ -732,7 +732,8 @@ kei access grant revoke GRANT_ID --workspace Main --yes
 
 Decide the requests people file for such access. Approving one creates the
 access grant. Both decisions name who gets access to what, in which workspace
-and until when, and ask first; pass `--yes` in scripts. `--ttl` ends the access
+and until when, and ask first; pass `--yes` in scripts. Text that people wrote
+is shown in quotes, and a long reason is shortened (`get` shows all of it). `--ttl` ends the access
 earlier than requested, never later. Listing and deciding need an organization
 admin.
 

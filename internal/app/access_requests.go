@@ -11,6 +11,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -35,7 +36,68 @@ type accessRequest struct {
 	GrantID             string `json:"grant_id"`
 }
 
-func (r accessRequest) target() string { return r.TargetType + ":" + r.TargetID }
+// Lengths, in characters, at which quoted text is cut. The catalog allows
+// 255 for a target, so a target is shown whole.
+const (
+	maxNameShown   = 100
+	maxReasonShown = 200
+	maxReasonList  = 60
+)
+
+// target is quoted: people who file a request may write any target.
+func (r accessRequest) target() string {
+	quoted, _ := quoteText(r.TargetType+":"+r.TargetID, len(r.TargetType)+1+len(r.TargetID))
+	return quoted
+}
+
+// targetNote says when target does not show the target exactly.
+func (r accessRequest) targetNote(workspaceID string) string {
+	if exact := r.TargetType + ":" + r.TargetID; printable(exact) == exact {
+		return ""
+	}
+	return " (some characters or spaces are not shown; exact text: kei access request get " + printable(r.ID) + " --workspace " + printable(workspaceID) + " --json)"
+}
+
+// printable keeps letters, digits, punctuation, symbols and single spaces, in
+// any language. Everything else, such as control, format and invisible
+// characters, becomes a space, and runs of spaces become one. A letter keeps
+// at most three combining marks, so that text stays on its own line.
+func printable(s string) string {
+	var b strings.Builder
+	marks := 0
+	for _, r := range s {
+		switch {
+		case !unicode.IsPrint(r), unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector), r == '\u2800':
+			r, marks = ' ', 0
+		case unicode.IsMark(r):
+			if marks++; marks > 3 {
+				continue
+			}
+		default:
+			marks = 0
+		}
+		b.WriteRune(r)
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+// quoteText makes text that someone else wrote recognizable as such: printable,
+// in quotes, and at most max characters long. It reports whether it was cut.
+func quoteText(s string, max int) (quoted string, cut bool) {
+	text := []rune(printable(s))
+	if len(text) > max {
+		text, cut = text[:max], true
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(string(text)) + `"`, cut
+}
+
+func quoteName(s string) string {
+	quoted, cut := quoteText(s, maxNameShown)
+	if cut {
+		quoted += "..."
+	}
+	return quoted
+}
 
 var accessRequestGroup = commandGroup{
 	name: "access request",
@@ -109,7 +171,7 @@ func openAccessRequestSession(command, workspace string, stderr io.Writer, clien
 }
 
 func (s *accessRequestSession) fail(err error) int {
-	fmt.Fprintf(s.stderr, "%s: %s\n", s.command, terminalSafe(err.Error()))
+	fmt.Fprintf(s.stderr, "%s: %s\n", s.command, printable(err.Error()))
 	return 1
 }
 
@@ -138,23 +200,23 @@ func (s *accessRequestSession) principal(r accessRequest) string {
 	case "user":
 		var user identityUser
 		if _, payload, err := s.do(http.MethodGet, "/api/v1/users/"+url.PathEscape(r.PrincipalID), nil, nil); err == nil && json.Unmarshal(payload, &user) == nil && user.Email != "" {
-			name = strings.TrimSpace(user.DisplayName + " <" + user.Email + ">")
+			name = ", email " + quoteName(user.Email)
+			if user.DisplayName != "" {
+				name += ", name " + quoteName(user.DisplayName)
+			}
 		}
 	case "agent":
 		var agent agentRead
 		query := url.Values{"org_id": {s.orgID}, "workspace_id": {s.workspace.ID}}
-		if _, payload, err := s.do(http.MethodGet, "/api/v1/agents/"+url.PathEscape(r.PrincipalID), query, nil); err == nil && json.Unmarshal(payload, &agent) == nil {
-			name = agent.Name
+		if _, payload, err := s.do(http.MethodGet, "/api/v1/agents/"+url.PathEscape(r.PrincipalID), query, nil); err == nil && json.Unmarshal(payload, &agent) == nil && agent.Name != "" {
+			name = ", name " + quoteName(agent.Name)
 		}
 	}
-	if name == "" {
-		return terminalSafe(r.PrincipalType + " " + r.PrincipalID)
-	}
-	return terminalSafe(r.PrincipalType + " " + name + " (" + r.PrincipalID + ")")
+	return printable(r.PrincipalType+" "+r.PrincipalID) + name
 }
 
 func (s *accessRequestSession) workspaceLabel() string {
-	return terminalSafe(s.workspace.Name + " (" + s.workspace.ID + ")")
+	return quoteName(s.workspace.Name) + " (" + printable(s.workspace.ID) + ")"
 }
 
 // accessRequestID reads the single REQUEST_ID argument and the flags.
@@ -207,14 +269,22 @@ func runAccessRequestList(args []string, stdout, stderr io.Writer, client *http.
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\tSTATUS\tPRINCIPAL\tTARGET\tUNTIL\tREASON")
+	shortened := false
 	for _, r := range requests {
+		reason, cut := quoteText(r.Reason, maxReasonList)
+		if cut {
+			reason, shortened = reason+"...", true
+		}
 		until := r.RequestedExpireTime
 		if r.ApprovedExpireTime != "" {
 			until = r.ApprovedExpireTime
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", terminalSafe(r.ID), terminalSafe(r.Status), terminalSafe(r.PrincipalType+":"+r.PrincipalID), terminalSafe(r.target()), terminalSafe(until), terminalSafe(r.Reason))
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", printable(r.ID), printable(r.Status), printable(r.PrincipalType+":"+r.PrincipalID), r.target(), printable(until), reason)
 	}
 	_ = tw.Flush()
+	if shortened {
+		fmt.Fprintln(stdout, "Long reasons are shortened. To see all of one, run kei access request get REQUEST_ID")
+	}
 	return 0
 }
 
@@ -238,29 +308,55 @@ func runAccessRequestGet(args []string, stdout, stderr io.Writer, client *http.C
 	if *jsonOutput {
 		return writeIndentedJSON(stdout, stderr, command, payload)
 	}
+	// The texts people wrote come first, so the facts stay together below them.
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	for _, row := range [][2]string{{"Requester's reason", request.Reason}, {"Denial reason", request.DenialReason}} {
+		if row[1] != "" {
+			quoted, _ := quoteText(row[1], len(row[1]))
+			fmt.Fprintf(tw, "%s:\t%s\n", row[0], quoted)
+		}
+	}
 	for _, row := range [][2]string{
-		{"ID", request.ID},
-		{"Status", request.Status},
+		{"ID", printable(request.ID)},
+		{"Status", printable(request.Status)},
 		{"For", s.principal(request)},
-		{"Target", request.target()},
+		{"Target", request.target() + request.targetNote(s.workspace.ID)},
 		{"Workspace", s.workspaceLabel()},
-		{"Reason", request.Reason},
-		{"Requested until", request.RequestedExpireTime},
-		{"Requested by", request.RequestedBy},
-		{"Created", request.CreatedAt},
-		{"Decided by", request.DecidedBy},
-		{"Decided", request.DecidedAt},
-		{"Denial reason", request.DenialReason},
-		{"Approved until", request.ApprovedExpireTime},
-		{"Grant ID", request.GrantID},
+		{"Requested until", printable(request.RequestedExpireTime)},
+		{"Requested by", printable(request.RequestedBy)},
+		{"Created", printable(request.CreatedAt)},
+		{"Decided by", printable(request.DecidedBy)},
+		{"Decided", printable(request.DecidedAt)},
+		{"Approved until", printable(request.ApprovedExpireTime)},
+		{"Grant ID", printable(request.GrantID)},
 	} {
 		if row[1] != "" {
-			fmt.Fprintf(tw, "%s:\t%s\n", row[0], terminalSafe(row[1]))
+			fmt.Fprintf(tw, "%s:\t%s\n", row[0], row[1])
 		}
 	}
 	_ = tw.Flush()
 	return 0
+}
+
+// confirmDecision asks before a decision. The texts people wrote come first,
+// quoted; what Kei knows comes last, one fact a line, right above the question.
+func (s *accessRequestSession) confirmDecision(stdin io.Reader, yes bool, verb string, r accessRequest, denialReason, effect, who, until string) bool {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s access request %s? Pass --yes to confirm without prompting.\n", verb, printable(r.ID))
+	reason, cut := quoteText(r.Reason, maxReasonShown)
+	fmt.Fprintf(&b, "  Requester's reason: %s", reason)
+	if cut {
+		fmt.Fprintf(&b, " (shortened; all of it: kei access request get %s --workspace %s)", printable(r.ID), printable(s.workspace.ID))
+	}
+	if denialReason != "" {
+		quoted, cut := quoteText(denialReason, maxReasonShown)
+		fmt.Fprintf(&b, "\n  Your reason, saved with the request: %s", quoted)
+		if cut {
+			b.WriteString(" (shortened here, saved in full)")
+		}
+	}
+	fmt.Fprintf(&b, "\n%s\n  Who:       %s\n  Target:    %s%s\n  Workspace: %s\n  Until:     %s", effect, who, r.target(), r.targetNote(s.workspace.ID), s.workspaceLabel(), printable(until))
+	return confirmWrite(stdin, s.stderr, yes, b.String())
 }
 
 func runAccessRequestApprove(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
@@ -292,14 +388,14 @@ func runAccessRequestApprove(args []string, stdout, stderr io.Writer, stdin io.R
 		}
 		shorter := time.Now().UTC().Add(*ttl)
 		if shorter.After(requested) {
-			fmt.Fprintf(stderr, "%s: --ttl ends later than requested (%s); an approval can only shorten the time\n", command, terminalSafe(until))
+			fmt.Fprintf(stderr, "%s: --ttl ends later than requested (%s); an approval can only shorten the time\n", command, printable(until))
 			return 2
 		}
 		until = shorter.Format(time.RFC3339)
 		body["expire_time"] = until
 	}
 	who := s.principal(request)
-	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Approve access request %s? This gives %s access to %s in workspace %s until %s. Reason given: %s. Pass --yes to confirm without prompting.", id, who, terminalSafe(request.target()), s.workspaceLabel(), terminalSafe(until), terminalSafe(request.Reason))) {
+	if !s.confirmDecision(stdin, *yes, "Approve", request, "", "Approving gives this access:", who, until) {
 		return 2
 	}
 	approved, payload, err := s.decide(id, "approve", body)
@@ -312,9 +408,9 @@ func runAccessRequestApprove(args []string, stdout, stderr io.Writer, stdin io.R
 	if approved.ApprovedExpireTime != "" {
 		until = approved.ApprovedExpireTime
 	}
-	fmt.Fprintf(stdout, "Approved access request %s: %s has access to %s in workspace %s until %s.\n", id, who, terminalSafe(request.target()), s.workspaceLabel(), terminalSafe(until))
+	fmt.Fprintf(stdout, "Approved access request %s: %s has access to %s in workspace %s until %s.\n", id, who, request.target(), s.workspaceLabel(), printable(until))
 	if approved.GrantID != "" {
-		fmt.Fprintf(stdout, "To end it earlier, run kei access grant revoke %s --workspace %s --yes\n", terminalSafe(approved.GrantID), terminalSafe(s.workspace.ID))
+		fmt.Fprintf(stdout, "To end it earlier, run kei access grant revoke %s --workspace %s --yes\n", printable(approved.GrantID), printable(s.workspace.ID))
 	}
 	return 0
 }
@@ -339,7 +435,7 @@ func runAccessRequestDeny(args []string, stdout, stderr io.Writer, stdin io.Read
 		return code
 	}
 	who := s.principal(request)
-	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Deny access request %s? %s does not get the requested access to %s in workspace %s. Reason given: %s. Your reason, saved with the request: %s. Pass --yes to confirm without prompting.", id, who, terminalSafe(request.target()), s.workspaceLabel(), terminalSafe(request.Reason), terminalSafe(*reason))) {
+	if !s.confirmDecision(stdin, *yes, "Deny", request, *reason, "Denying means this access is not given:", who, request.RequestedExpireTime) {
 		return 2
 	}
 	_, payload, err := s.decide(id, "deny", map[string]any{"reason": *reason})
@@ -349,7 +445,7 @@ func runAccessRequestDeny(args []string, stdout, stderr io.Writer, stdin io.Read
 	if *jsonOutput {
 		return writeIndentedJSON(stdout, stderr, command, payload)
 	}
-	fmt.Fprintf(stdout, "Denied access request %s: %s does not get access to %s in workspace %s.\n", id, who, terminalSafe(request.target()), s.workspaceLabel())
+	fmt.Fprintf(stdout, "Denied access request %s: %s does not get access to %s in workspace %s.\n", id, who, request.target(), s.workspaceLabel())
 	return 0
 }
 
