@@ -23,6 +23,7 @@ import (
 type catalogGroup struct {
 	ID          string        `json:"id"`
 	Name        string        `json:"name"`
+	WorkspaceID *string       `json:"workspace_id"`
 	Description string        `json:"description,omitempty"`
 	CreatedAt   string        `json:"created_at"`
 	Users       []catalogUser `json:"users"`
@@ -474,7 +475,32 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 		return 0
 	}
 	if len(group.Users) == 0 {
+		if workspaceID == "" && group.WorkspaceID != nil {
+			workspaceID = *group.WorkspaceID
+		}
+		if workspaceID == "" {
+			workspaceID, ok = resolveGroupsWorkspace("members list", "", session, stderr, true)
+			if !ok {
+				return 1
+			}
+		}
+		members, err := listServicePrincipalGroupMembers(session, workspaceID, group.ID)
+		if err != nil {
+			fmt.Fprintf(stderr, "groups members list: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stdout, "No members in group %s.\n", group.Name)
+		if len(members) > 0 {
+			plural := "s"
+			if len(members) == 1 {
+				plural = ""
+			}
+			workspaceName := *workspace
+			if workspaceName == "" {
+				workspaceName = workspaceID
+			}
+			fmt.Fprintf(stdout, "%d service principal%s; list them with: kei groups members list %s --service-principals --workspace %s\n", len(members), plural, group.Name, workspaceName)
+		}
 		return 0
 	}
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)

@@ -318,6 +318,28 @@ func TestGroupsMembersList(t *testing.T) {
 	}
 }
 
+func TestGroupsMembersListOnlyServicePrincipals(t *testing.T) {
+	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/groups":
+			_, _ = w.Write([]byte(`[{"id":"` + testGroupID + `","name":"engineers","users":[]}]`))
+		case strings.HasSuffix(r.URL.Path, "/service-principals"):
+			_, _ = w.Write([]byte(`{"service_principals":[{"service_principal_id":"sp1"},{"service_principal_id":"sp2"}]}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	code := runGroupsMembersList([]string{"engineers", "--workspace", "Main"}, &stdout, &stderr, server.Client(), store)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	want := "No members in group engineers.\n2 service principals; list them with: kei groups members list engineers --service-principals --workspace Main\n"
+	if stdout.String() != want {
+		t.Fatalf("output = %q, want %q", stdout.String(), want)
+	}
+}
+
 func TestGroupsMembersListJSON(t *testing.T) {
 	_, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(testGroupsJSON()))
