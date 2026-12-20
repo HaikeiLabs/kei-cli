@@ -237,10 +237,10 @@ func TestSupportedDesktopHarnessesInSyncAfterSync(t *testing.T) {
 	}
 }
 
-func TestNotSyncedHarnessCountsAsDrift(t *testing.T) {
+func TestNotSyncedHarnessDoesNotCountAsDrift(t *testing.T) {
 	report := NewDriftReport(driftBundle(1, ""), time.Now())
 	report.Add(Drift{Kind: "opencode", Status: DriftNotSynced})
-	if !report.Drift {
-		t.Fatal("not-synced harness must trigger sync")
+	if report.Drift {
+		t.Fatal("not-synced harness must not trigger sync")
 	}
 }

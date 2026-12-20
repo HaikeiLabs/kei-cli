@@ -583,3 +583,68 @@ func TestHarnessCheckReportsToolErrorsAndContinues(t *testing.T) {
 		t.Fatalf("exit=%d report=%+v stderr=%s", code, report, stderr.String())
 	}
 }
+
+func TestSyncedHarnessInvalidJSONNamesPathAndLine(t *testing.T) {
+	for _, tc := range []struct{ kind, dir, file, entry string }{{"claude_code", ".claude", "settings.json", "Bash(git:*)"}, {"cursor", ".cursor", "cli-config.json", "Shell(git:*)"}} {
+		t.Run(tc.kind, func(t *testing.T) {
+			home := t.TempDir()
+			path := filepath.Join(home, tc.dir, tc.file)
+			ledgerPath := filepath.Join(home, ".config", "kei", "harness-sync", tc.kind+".json")
+			for _, dir := range []string{filepath.Dir(path), filepath.Dir(ledgerPath)} {
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			broken := []byte("{\n INVALID_SECRET\n}")
+			if err := os.WriteFile(path, broken, 0600); err != nil {
+				t.Fatal(err)
+			}
+			ledger := map[string]any{"harness_id": tc.kind, "kind": tc.kind, "bundle_version": 1, "files": map[string]any{path: map[string]any{"content": []byte(`{}`), "allow_entries": []string{tc.entry}}}}
+			data, _ := json.Marshal(ledger)
+			if err := os.WriteFile(ledgerPath, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			expiry := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			body := fmt.Sprintf(`{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":2,"policy_revision":2,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":%q,"harnesses":[],"policy_set":{"policies":[{"id":"p","src_pattern":"*","dst_pattern":"shell:git","effect":"deny","enabled":true}]}}`, expiry)
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				result := body
+				if req.URL.Path == "/api/v1/runtime/whoami" {
+					result = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(result))}, nil
+			})}
+			env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+			var out, stderr bytes.Buffer
+			code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}, tc.kind, false, false, &out, &stderr, client, harness.Default, env, time.Now)
+			if code != 1 || !strings.Contains(stderr.String(), path) || !strings.Contains(stderr.String(), "invalid JSON at line 2") || strings.Contains(stderr.String(), "INVALID_SECRET") {
+				t.Fatalf("exit=%d stderr=%q", code, stderr.String())
+			}
+		})
+	}
+}
+
+func TestHarnessCheckNeverSyncedDoesNotTriggerSync(t *testing.T) {
+	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.Env{Home: home, Getenv: func(string) string { return "" }}
+	expiry := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	body := fmt.Sprintf(`{"schema":"kei.policy-bundle/v1","bundle_id":"b","bundle_version":1,"policy_revision":1,"audience":{"installation_id":"runtime-id","org_id":"org-id","workspace_id":"workspace-id"},"not_after":%q,"harnesses":[],"policy_set":{"policies":[{"id":"p","src_pattern":"*","dst_pattern":"shell:lint","effect":"deny","enabled":true}]}}`, expiry)
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		result := body
+		if req.URL.Path == "/api/v1/runtime/whoami" {
+			result = `{"id":"runtime-id","org_id":"org-id","platform":"cli"}`
+		}
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(result))}, nil
+	})}
+	var out, stderr bytes.Buffer
+	code := checkHarnessDrift(t.Context(), runtimeConfig{ControlPlaneURL: "https://synthetic.invalid", RuntimeToken: "test"}, "", true, &out, &stderr, client, harness.Default, env, time.Now)
+	var report harness.DriftReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || report.Drift || len(report.Harnesses) != 1 || report.Harnesses[0].Status != harness.DriftNotSynced {
+		t.Fatalf("exit=%d report=%+v stderr=%s", code, report, stderr.String())
+	}
+}

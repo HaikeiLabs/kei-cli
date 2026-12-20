@@ -974,9 +974,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 			}
 			for _, pattern := range stale {
 				if dryRun {
-					fmt.Fprintf(stdout, "Cursor: would remove old allow rule %s; add it again yourself if you still want it\n", safeSyncPath(pattern))
+					fmt.Fprintf(stdout, "Cursor: would remove old allow rule %s; add it again yourself if you still want it (would record in %s)\n", safeSyncPath(pattern), safeSyncPath(harness.RemovalLogPath(env)))
 				} else {
-					fmt.Fprintf(stdout, "Cursor: removed old allow rule %s; add it again yourself if you still want it\n", safeSyncPath(pattern))
+					fmt.Fprintf(stdout, "Cursor: removed old allow rule %s; add it again yourself if you still want it (recorded in %s)\n", safeSyncPath(pattern), safeSyncPath(harness.RemovalLogPath(env)))
 				}
 			}
 			if kindFilter != "" {

@@ -54,7 +54,7 @@ type Drift struct {
 
 // Drifted reports whether a sync would change the native store.
 func (d Drift) Drifted() bool {
-	return d.Status == DriftDetected || d.Status == DriftNotSynced || d.Status == DriftError
+	return d.Status == DriftDetected || d.Status == DriftError
 }
 
 // DriftChecker is implemented by a harness that can compare its own native

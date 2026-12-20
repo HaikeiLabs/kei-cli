@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -467,5 +469,146 @@ func TestCursorStaleAllowWhenCurrentBundleAlsoDenies(t *testing.T) {
 	stale, err := CursorStaleAllows(env, Rendered{Allows: []string{"Shell(git:*)"}, Denies: []string{"Shell(git:*)"}})
 	if err != nil || len(stale) != 1 {
 		t.Fatalf("stale=%v err=%v", stale, err)
+	}
+}
+
+func TestCursorRetiredAllowCanBeReadded(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".cursor", "cli-config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte(`{"permissions":{"allow":["Shell(lint:*)","Shell(keep:*)"],"deny":[]}}`)
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := syncLedger{HarnessID: "cursor", Kind: "cursor", Files: map[string]fileLedger{path: {Content: config, AllowEntries: []string{"Shell(lint:*)", "Shell(keep:*)"}}}}
+	if err := writeLedger(ledgerPath(env, "cursor"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	r := Rendered{Allows: []string{"Shell(keep:*)"}}
+	stale, err := CursorStaleAllows(env, r)
+	if err != nil || len(stale) != 1 {
+		t.Fatalf("stale=%v err=%v", stale, err)
+	}
+	if err := RemoveCursorStaleAllows(env, stale, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	stale, err = CursorStaleAllows(env, r)
+	if err != nil || len(stale) != 0 {
+		t.Fatalf("re-added allow treated as Kei-owned: %v err=%v", stale, err)
+	}
+	saved := readLedger(ledgerPath(env, "cursor"))
+	if len(saved.Files[path].AllowEntries) != 1 || saved.Files[path].AllowEntries[0] != "Shell(keep:*)" {
+		t.Fatalf("wrong ledger: %+v", saved.Files[path])
+	}
+}
+
+func TestCursorRemovalLogIsBoundedAndPrivate(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".cursor", "cli-config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte(`{"permissions":{"allow":["Shell(lint:*)"],"deny":[]}}`)
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := syncLedger{HarnessID: "cursor", Kind: "cursor", Files: map[string]fileLedger{path: {Content: config, AllowEntries: []string{"Shell(lint:*)"}}}}
+	if err := writeLedger(ledgerPath(env, "cursor"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(ledgerDir(env), "removed-allows.log")
+	if err := os.WriteFile(log, []byte(strings.Repeat("old\n", 205)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveCursorStaleAllows(env, []string{"Shell(lint:*)"}, false, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	info, err := os.Stat(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 200 || info.Mode().Perm() != 0600 || !strings.Contains(lines[199], "2026-01-02T03:04:05Z") || !strings.Contains(lines[199], "cursor") || !strings.Contains(lines[199], "Shell(lint:*)") {
+		t.Fatalf("log lines=%d mode=%o last=%q", len(lines), info.Mode().Perm(), lines[len(lines)-1])
+	}
+	if backups, err := fileBackups(log); err != nil || len(backups) != 0 {
+		t.Fatalf("old log records retained in backups: %v err=%v", backups, err)
+	}
+}
+
+func TestCursorRemovalLogFailureRollsBack(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".cursor", "cli-config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte(`{"permissions":{"allow":["Shell(lint:*)"]}}`)
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := syncLedger{HarnessID: "cursor", Kind: "cursor", Files: map[string]fileLedger{path: {Content: config, AllowEntries: []string{"Shell(lint:*)"}}}}
+	if err := writeLedger(ledgerPath(env, "cursor"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(ledgerPath(env, "cursor"))
+	if err := os.Mkdir(filepath.Join(ledgerDir(env), "removed-allows.log"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveCursorStaleAllows(env, []string{"Shell(lint:*)"}, false, time.Now()); err == nil {
+		t.Fatal("expected log error")
+	}
+	got, _ := os.ReadFile(path)
+	after, _ := os.ReadFile(ledgerPath(env, "cursor"))
+	if !bytes.Equal(got, config) || !bytes.Equal(before, after) {
+		t.Fatalf("removal was not rolled back: %s", got)
+	}
+}
+
+func TestRemovalLogConcurrentWritersKeepAllRecords(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	if err := os.MkdirAll(ledgerDir(env), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const n = 24
+	start := make(chan struct{})
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			errs <- logRemovedAllows(env, "cursor", []string{fmt.Sprintf("rule-%d", i)}, time.Now())
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("append: %v", err)
+		}
+	}
+	data, err := os.ReadFile(RemovalLogPath(env))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if !strings.Contains(string(data), fmt.Sprintf(`"rule-%d"`, i)) {
+			t.Errorf("record %d lost", i)
+		}
 	}
 }

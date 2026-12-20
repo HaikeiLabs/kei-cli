@@ -202,7 +202,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 			if len(cfg) > 0 {
 				cfg, err = f.removeManaged(cfg, previous.AllowEntries, previous.DenyEntries)
 				if err != nil {
-					return Result{}, fmt.Errorf("remove previous managed entries from %s: %w", path, err)
+					return Result{}, syncFileError(path, inputs[path], err)
 				}
 			}
 		}
@@ -245,7 +245,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 				}
 				merged, err := f.mergeHook(base, content)
 				if err != nil {
-					return Result{}, err
+					return Result{}, syncFileError(path, inputs[path], err)
 				}
 				outputs[path] = merged
 			}
@@ -285,6 +285,9 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		}
 	}
 	if !opts.DryRun {
+		if err := logRemovedAllows(opts.Env, f.Kind(), removedOpenCode, opts.Now); err != nil {
+			return Result{}, w.rollback(err)
+		}
 		if err := writeLedger(ledgerPath, ledger); err != nil {
 			return Result{}, w.rollback(err)
 		}
@@ -300,9 +303,9 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	sort.Strings(removedOpenCode)
 	for _, pattern := range removedOpenCode {
 		if opts.DryRun {
-			fmt.Fprintf(opts.Out, "OpenCode: would remove old allow rule %s; add it again yourself if you still want it\n", pattern)
+			fmt.Fprintf(opts.Out, "OpenCode: would remove old allow rule %s; add it again yourself if you still want it (would record in %s)\n", pattern, RemovalLogPath(opts.Env))
 		} else {
-			fmt.Fprintf(opts.Out, "OpenCode: removed old allow rule %s; add it again yourself if you still want it\n", pattern)
+			fmt.Fprintf(opts.Out, "OpenCode: removed old allow rule %s; add it again yourself if you still want it (recorded in %s)\n", pattern, RemovalLogPath(opts.Env))
 		}
 	}
 	sort.Strings(changedOpenCode)

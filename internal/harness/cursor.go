@@ -366,11 +366,23 @@ func RemoveCursorStaleAllows(env Env, entries []string, dryRun bool, now time.Ti
 	if err != nil {
 		return syncFileError(path, data, err)
 	}
-	if bytes.Equal(data, cleaned) {
-		return nil
-	}
 	w := newSyncWrite(now)
-	if err := w.write(path, cleaned); err != nil {
+	if !bytes.Equal(data, cleaned) {
+		if err := w.write(path, cleaned); err != nil {
+			return w.rollback(err)
+		}
+	}
+	if err := logRemovedAllows(env, "cursor", entries, now); err != nil {
+		return w.rollback(err)
+	}
+	// The removed allows are no longer Kei's: if the user adds one again, the
+	// next sync must leave it.
+	ledgerFile := ledgerPath(env, "cursor")
+	ledger := readLedger(ledgerFile)
+	record := ledger.Files[path]
+	record.AllowEntries = slices.DeleteFunc(record.AllowEntries, func(entry string) bool { return slices.Contains(entries, entry) })
+	ledger.Files[path] = record
+	if err := writeLedger(ledgerFile, ledger); err != nil {
 		return w.rollback(err)
 	}
 	return w.pruneEarlier()

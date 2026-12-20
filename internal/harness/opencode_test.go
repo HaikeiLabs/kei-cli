@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -976,5 +977,142 @@ func TestExpiredToolFailureDoesNotStopOtherExpiry(t *testing.T) {
 	got, _ := os.ReadFile(good)
 	if strings.Contains(string(got), "lint") {
 		t.Fatalf("other tool not processed: %s", got)
+	}
+}
+
+func TestOpenCodeExpiredAllowCanBeReadded(t *testing.T) {
+	for _, current := range []bool{false, true} {
+		t.Run(fmt.Sprint(current), func(t *testing.T) {
+			home := t.TempDir()
+			env := Env{Home: home, Getenv: func(string) string { return "" }}
+			path := filepath.Join(home, ".config", "opencode", "opencode.json")
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			config := []byte(`{"permission":{"bash":{"lint":"allow","lint *":"allow"}}}`)
+			if err := os.WriteFile(path, config, 0600); err != nil {
+				t.Fatal(err)
+			}
+			record := fileLedger{Content: config, AllowEntries: []string{"lint"}}
+			if current {
+				record.OpenCodeState = &openCodeState{Base: []byte(`{}`), Written: map[string]string{"bash\x00lint": "allow", "bash\x00lint *": "allow"}}
+			}
+			ledger := syncLedger{HarnessID: "opencode", Kind: "opencode", NotAfter: time.Now().Add(-time.Hour), Files: map[string]fileLedger{path: record}}
+			if err := writeLedger(ledgerPath(env, "opencode"), ledger); err != nil {
+				t.Fatal(err)
+			}
+			reg := NewRegistry(openCode{})
+			if err := reg.ExpireEntries(env, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, config, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := reg.ExpireEntries(env, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := os.ReadFile(path)
+			if !bytes.Contains(got, []byte(`"lint":"allow"`)) {
+				t.Fatalf("re-added allow removed: %s", got)
+			}
+			saved := readLedger(ledgerPath(env, "opencode"))
+			if len(saved.Files[path].AllowEntries) != 0 {
+				t.Fatalf("allow retained in ledger: %+v", saved.Files[path])
+			}
+		})
+	}
+}
+
+func TestOpenCodeRemovedAllowsAreLoggedAndCanBeReadded(t *testing.T) {
+	home := t.TempDir()
+	env := Env{Home: home, Getenv: func(string) string { return "" }}
+	path := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte(`{"permission":{"bash":{"lint":"allow","lint *":"allow"}}}`)
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	ledger := syncLedger{HarnessID: "opencode", Kind: "opencode", Bundle: 1, Files: map[string]fileLedger{path: {Content: config, AllowEntries: []string{"lint"}}}}
+	if err := writeLedger(ledgerPath(env, "opencode"), ledger); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	r := Rendered{BundleVersion: 2}
+	opts := ApplyOpts{Env: env, Out: &out, Now: time.Now()}
+	if _, err := (openCode{}).Apply(context.Background(), r, opts); err != nil {
+		t.Fatal(err)
+	}
+	log := RemovalLogPath(env)
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, _ := os.Stat(log)
+	if len(strings.Split(strings.TrimSpace(string(data)), "\n")) != 2 || info.Mode().Perm() != 0600 || !strings.Contains(string(data), `"lint"`) || !strings.Contains(string(data), `"lint *"`) || !strings.Contains(out.String(), log) || !strings.Contains(out.String(), "removed old allow rule lint;") || !strings.Contains(out.String(), "removed old allow rule lint *;") {
+		t.Fatalf("log=%q mode=%o out=%s", data, info.Mode().Perm(), out.String())
+	}
+	if err := os.WriteFile(path, config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if _, err := (openCode{}).Apply(context.Background(), r, opts); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(path)
+	if !bytes.Contains(got, []byte(`"lint":"allow"`)) || strings.Contains(out.String(), "removed old allow") {
+		t.Fatalf("re-added allow removed: %s; %s", got, out.String())
+	}
+}
+
+func TestExpiredAllowCanBeReaddedInEveryTool(t *testing.T) {
+	for _, tc := range []struct {
+		h                    fileHarness
+		dir, file, body, own string
+	}{
+		{claudeCode{}, ".claude", "settings.json", `{"permissions":{"allow":["Bash(lint:*)"]}}`, "Bash(lint:*)"},
+		{cursor{}, ".cursor", "cli-config.json", `{"permissions":{"allow":["Shell(lint:*)"]}}`, "Shell(lint:*)"},
+	} {
+		t.Run(tc.h.Kind(), func(t *testing.T) {
+			env := Env{Home: t.TempDir(), Getenv: func(string) string { return "" }}
+			path := filepath.Join(env.Home, tc.dir, tc.file)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			ledger := syncLedger{HarnessID: tc.h.Kind(), Kind: tc.h.Kind(), NotAfter: time.Now().Add(-time.Hour), Files: map[string]fileLedger{path: {AllowEntries: []string{tc.own}}}}
+			if err := writeLedger(ledgerPath(env, tc.h.Kind()), ledger); err != nil {
+				t.Fatal(err)
+			}
+			for i, want := range []bool{false, true} {
+				if err := os.WriteFile(path, []byte(tc.body), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := NewRegistry(tc.h).ExpireEntries(env, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if bytes.Contains(got, []byte(tc.own)) != want {
+					t.Fatalf("expired sync %d: allow present = %v, want %v: %s", i+1, !want, want, got)
+				}
+			}
+		})
+	}
+}
+
+func TestBrokenMCPServersFileNamesPathAndLine(t *testing.T) {
+	env := Env{Home: t.TempDir(), Getenv: func(string) string { return "" }}
+	path := claudeCode{}.mcpConfigPath(env)
+	if err := os.WriteFile(path, []byte("{\n INVALID_SECRET\n}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := Rendered{BundleVersion: 1, MCPConnectors: []mcpServer{{Name: "docs", URL: "https://mcp.invalid"}}}
+	_, err := claudeCode{}.Apply(context.Background(), r, ApplyOpts{Env: env, Out: io.Discard, Now: time.Now()})
+	var file *SyncFileError
+	if !errors.As(err, &file) || file.Path != path || file.Detail != "invalid JSON at line 2" {
+		t.Fatalf("err=%v", err)
 	}
 }
