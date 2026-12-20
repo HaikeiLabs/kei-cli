@@ -440,7 +440,7 @@ func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 			fmt.Fprintln(stderr, "bot init: not logged in; run kei login first")
 			return 1
 		}
-		ws, err := resolveWorkspaceByName(context.Background(), client, baseURL, cliToken, wid)
+		ws, err := resolveWorkspaceRow(context.Background(), client, baseURL, cliToken, wid)
 		if err != nil {
 			fmt.Fprintf(stderr, "bot init: %v\n", err)
 			return 1

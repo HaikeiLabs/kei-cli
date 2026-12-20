@@ -71,7 +71,7 @@ func defaultConnectSteps() connectSteps {
 // runtime configuration already holds a credential, the credential is never
 // re-requested (the server shows it once).
 // usageConnect is the kei help entry for kei connect.
-var usageConnect = registerUsage(usageAreaLogin, 30, "kei connect HARNESS [--workspace NAME] [--yes]", "one-command harness setup")
+var usageConnect = registerUsage(usageAreaLogin, 30, "kei connect HARNESS [--workspace NAME|ID] [--yes]", "one-command harness setup")
 
 func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore, steps connectSteps) int {
 	return runConnect(args, stdout, stderr, stdin, isTerminalReader(stdin), client, store, steps)
@@ -81,7 +81,7 @@ func runConnectCommand(args []string, stdout, stderr io.Writer, stdin io.Reader,
 // terminal answers the questions on stdin.
 func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, interactive bool, client *http.Client, store credentialStore, steps connectSteps) int {
 	lc := newCommandFlags("", "connect", "Set up a harness against Kei", stdout, stderr).WithArgs("HARNESS")
-	workspace := lc.fs.String("workspace", "", "workspace name (default: the organization's default workspace)")
+	workspace := lc.fs.String("workspace", "", "workspace name or ID (default: the organization's default workspace)")
 	yes := lc.fs.Bool("yes", false, "confirm the setup without prompting; never allows the agent to use your own connected accounts")
 	// Intercept -h/--help before parsePositionals (positionals before flags).
 	for _, a := range args {
@@ -134,7 +134,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 	}
 	var workspaceID, workspaceName string
 	if *workspace != "" {
-		ws, err := resolveWorkspaceByName(context.Background(), client, baseURL, cliToken, *workspace)
+		ws, err := resolveWorkspaceRow(context.Background(), client, baseURL, cliToken, *workspace)
 		if err != nil {
 			fmt.Fprintf(stderr, "connect: %v\n", err)
 			return 1

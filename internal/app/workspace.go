@@ -648,7 +648,7 @@ func listWorkspaces(ctx context.Context, client *http.Client, baseURL, cliToken 
 		return nil, fmt.Errorf("build workspaces request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+cliToken)
-	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		return nil, fmt.Errorf("list workspaces: %w", err)
 	}
@@ -785,12 +785,6 @@ func resolveWorkspaceRow(ctx context.Context, client *http.Client, baseURL, cliT
 		return workspaceInfo{}, fmt.Errorf("workspace %q not found; use kei workspaces list to see available workspaces", value)
 	}
 	return workspaceInfo{}, fmt.Errorf("workspace %q not found; available workspaces: %s", value, strings.Join(choices, ", "))
-}
-
-// resolveWorkspaceByName is retained for existing command callers; all workspace
-// values use the same access-aware name-or-ID lookup.
-func resolveWorkspaceByName(ctx context.Context, client *http.Client, baseURL, cliToken, value string) (workspaceInfo, error) {
-	return resolveWorkspaceRow(ctx, client, baseURL, cliToken, value)
 }
 
 // currentWorkspacesPath is the file that stores the current workspace name
