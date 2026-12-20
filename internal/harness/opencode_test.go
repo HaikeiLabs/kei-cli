@@ -345,6 +345,7 @@ func TestOpencodePluginForwardsParserFields(t *testing.T) {
 		"session_id: event.sessionID",
 		"tool_use_id: event.id",
 		"tool_input: event.input",
+		"execution_outcome: event.status === 'completed' ? 'success' : event.status === 'error' ? 'error' : undefined",
 		"session_id: data.sessionID",
 		"tool_name: input?.tool",
 		"session_id: input?.sessionID",

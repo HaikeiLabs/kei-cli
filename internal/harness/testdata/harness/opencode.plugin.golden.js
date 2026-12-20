@@ -57,7 +57,7 @@ const setupV2 = async (ctx) => {
     void report({ phase: 'pre', tool_name: event.tool, session_id: event.sessionID, tool_use_id: event.id, tool_input: event.input });
   });
   await ctx.tool.hook('execute.after', (event) => {
-    void report({ phase: 'post', tool_name: event.tool, session_id: event.sessionID, tool_use_id: event.id, tool_input: event.input });
+    void report({ phase: 'post', tool_name: event.tool, session_id: event.sessionID, tool_use_id: event.id, tool_input: event.input, execution_outcome: event.status === 'completed' ? 'success' : event.status === 'error' ? 'error' : undefined });
     calls.delete(callKey(event.sessionID, event.id));
   });
   await ctx.permission.hook('evaluate', (event) => {
