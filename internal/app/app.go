@@ -467,6 +467,16 @@ func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 		}
 		wid = ws.ID
 	}
+	if *agentID != "" && wid != "" {
+		session, ok := openAPISession("bot init", stderr, client, store)
+		if !ok {
+			return 1
+		}
+		if problem := session.agentOutsideWorkspace(*agentID, wid); problem != "" {
+			fmt.Fprintln(stderr, "bot init: "+problem)
+			return 1
+		}
+	}
 	installation, err := createBotInstallation(context.Background(), keiWebURL(), *agentID, *platform, *displayName, wid, io.Discard, client, store)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot init failed: %v\n", err)
