@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 type catalogGroup struct {
 	ID          string        `json:"id"`
 	Name        string        `json:"name"`
+	WorkspaceID *string       `json:"workspace_id"`
 	Description string        `json:"description,omitempty"`
 	CreatedAt   string        `json:"created_at"`
 	Users       []catalogUser `json:"users"`
@@ -474,7 +476,25 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 		return 0
 	}
 	if len(group.Users) == 0 {
-		fmt.Fprintf(stdout, "No members in group %s.\n", group.Name)
+		fmt.Fprintf(stdout, "No members in group %s.\n", terminalSafe(group.Name))
+		if workspaceID == "" && group.WorkspaceID != nil {
+			workspaceID = *group.WorkspaceID
+		}
+		// The service-principal count is only a hint: without it the answer
+		// above still holds, so a failed lookup is not an error.
+		if workspaceID == "" {
+			return 0
+		}
+		members, err := listServicePrincipalGroupMembers(session, workspaceID, group.ID)
+		if err != nil || len(members) == 0 {
+			return 0
+		}
+		plural := "s"
+		if len(members) == 1 {
+			plural = ""
+		}
+		fmt.Fprintf(stdout, "%d service principal%s; list them with: kei groups members list %s --service-principals --workspace %s\n", len(members), plural,
+			shellQuoteArgument(terminalSafe(group.Name)), shellQuoteArgument(terminalSafe(cmp.Or(*workspace, workspaceID))))
 		return 0
 	}
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
