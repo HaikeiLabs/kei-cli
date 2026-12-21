@@ -2,10 +2,12 @@ package app
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -350,9 +352,73 @@ func TestRestartServeAgentInstalled(t *testing.T) {
 	}
 }
 
-// TestRestartRuntimeServiceInstalled proves the restart goes through the
-// sysCommand seam with the platform's restart command and never execs the real
-// service manager.
+// --- HAI-1522: the service definition carries the user's OpenCode config ---
+// location (XDG_CONFIG_HOME, OPENCODE_CONFIG) so the background policy sync
+// updates the config file OpenCode actually reads.
+
+// stubSysCommand replaces sysCommand with a success no-op for the duration of
+// the test, so no real launchctl/systemctl is ever execed.
+func stubSysCommand(t *testing.T) {
+	t.Helper()
+	old := sysCommand
+	sysCommand = func(name string, args ...string) *exec.Cmd {
+		return exec.Command("true")
+	}
+	t.Cleanup(func() { sysCommand = old })
+}
+
+// writeValidRuntimeConfig writes a minimal valid kei.yaml under dir and
+// returns its path, so runServiceInstallCommand gets past config validation.
+func writeValidRuntimeConfig(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(dir, "kei.yaml")
+	contents := "control_plane_url: https://kei.example.com\n" +
+		"runtime_token: test-token\n" +
+		"harness_url: https://harness.example.com\n" +
+		"proxy_path: /usr/local/bin/kei-proxy\n"
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// runTestServiceInstall installs the service with a stubbed service manager
+// into HOME (already set by the caller) and returns the definition contents.
+func runTestServiceInstall(t *testing.T, configPath string) []byte {
+	t.Helper()
+	stubSysCommand(t)
+	var stdout, stderr bytes.Buffer
+	if code := runServiceInstallCommand([]string{"--config", configPath}, &stdout, &stderr, http.DefaultClient, nil); code != 0 {
+		t.Fatalf("service install exit = %d, stderr=%s", code, stderr.String())
+	}
+	data, err := os.ReadFile(serviceDefinitionPath())
+	if err != nil {
+		t.Fatalf("read installed definition: %v", err)
+	}
+	return data
+}
+
+func TestServiceDoesNotRecordConfigEnv(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "custom"))
+	t.Setenv("OPENCODE_CONFIG", filepath.Join(home, "config.json"))
+	stubSysCommand(t)
+	for _, install := range []func(string, string, string, io.Writer) error{installLaunchdService, installSystemdService} {
+		path := filepath.Join(t.TempDir(), "service")
+		if err := install(path, "/kei", "/kei.yaml", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "XDG_CONFIG_HOME") || strings.Contains(string(data), "OPENCODE_CONFIG") {
+			t.Fatal("service recorded config environment")
+		}
+	}
+}
+
 func TestRestartRuntimeServiceInstalled(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	svcPath := serviceDefinitionPath()
@@ -395,5 +461,30 @@ func TestRestartRuntimeServiceInstalled(t *testing.T) {
 	}
 	if gotName != wantName || strings.Join(gotArgs, "\x00") != strings.Join(wantArgs, "\x00") {
 		t.Fatalf("called %s %v, want %s %v", gotName, gotArgs, wantName, wantArgs)
+	}
+}
+
+func TestSystemdReinstallRestartsService(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	old := sysCommand
+	var commands []string
+	sysCommand = func(name string, args ...string) *exec.Cmd {
+		commands = append(commands, strings.Join(append([]string{name}, args...), " "))
+		return exec.Command("true")
+	}
+	t.Cleanup(func() { sysCommand = old })
+	path := filepath.Join(home, "systemd", "kei.service")
+	for i := 0; i < 2; i++ {
+		if err := installSystemdService(path, "/kei", "/config", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		"systemctl --user daemon-reload", "systemctl --user enable " + serviceName(), "systemctl --user restart " + serviceName(),
+		"systemctl --user daemon-reload", "systemctl --user enable " + serviceName(), "systemctl --user restart " + serviceName(),
+	}
+	if !reflect.DeepEqual(commands, want) {
+		t.Fatalf("systemctl commands = %q; want %q", commands, want)
 	}
 }

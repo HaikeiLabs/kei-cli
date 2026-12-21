@@ -16,13 +16,14 @@ import (
 // syncLedger records what one sync wrote, so the next sync, an expiry, or a
 // removal touches only Kei-managed entries.
 type syncLedger struct {
-	HarnessID string                `json:"harness_id"`
-	Kind      string                `json:"kind"`
-	Bundle    int64                 `json:"bundle_version"`
-	Digest    string                `json:"bundle_digest"`
-	NotAfter  time.Time             `json:"not_after"`
-	Files     map[string]fileLedger `json:"files"`
-	MCP       *mcpLedger            `json:"mcp_servers,omitempty"`
+	HarnessID    string                `json:"harness_id"`
+	Kind         string                `json:"kind"`
+	Bundle       int64                 `json:"bundle_version"`
+	Digest       string                `json:"bundle_digest"`
+	NotAfter     time.Time             `json:"not_after"`
+	Files        map[string]fileLedger `json:"files"`
+	ActiveConfig string                `json:"active_config,omitempty"`
+	MCP          *mcpLedger            `json:"mcp_servers,omitempty"`
 	// Skills are the Kei-managed skill copies, keyed by install path.
 	Skills map[string]skillLedger `json:"skills,omitempty"`
 }

@@ -108,6 +108,9 @@ func checkFileDrift(f fileHarness, env Env, r Rendered) (Drift, error) {
 			return drift, err
 		}
 		record, synced := ledger.Files[path]
+		if f.Kind() == "opencode" && (!synced || (ledger.ActiveConfig != "" && !isOpenCodePlugin(path) && ledger.ActiveConfig != path)) {
+			drift.AlteredFiles = append(drift.AlteredFiles, path)
+		}
 		if synced && f.ownsFile(path) {
 			digest := sha256.Sum256(cfg)
 			if cfg == nil || hex.EncodeToString(digest[:]) != record.Hash {

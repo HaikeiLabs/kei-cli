@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -280,6 +281,9 @@ func runDoctor(p doctorProbes, stdout io.Writer) int {
 	var results []doctorResult
 	service := checkRuntimeService(p)
 	results = append(results, service)
+	if r, ok := checkServiceConfigEnv(p); ok {
+		results = append(results, r)
+	}
 	results = append(results, checkHeartbeat(p, service))
 	results = append(results, checkStaleProcess(p))
 	results = append(results, checkStaleServeProcess(p))
@@ -335,6 +339,28 @@ func checkRuntimeService(p doctorProbes) doctorResult {
 	}
 	r.Status, r.Detail = doctorPass, name+" installed, loaded, starts at login"
 	return r
+}
+
+// checkServiceConfigEnv reports relative shell paths and retained memory.
+func checkServiceConfigEnv(p doctorProbes) (doctorResult, bool) {
+	r := doctorResult{Name: "OpenCode config", Status: doctorPass}
+	for _, key := range []string{"XDG_CONFIG_HOME", "OPENCODE_CONFIG"} {
+		if p.getenv != nil {
+			if value := p.getenv(key); value != "" && !filepath.IsAbs(value) {
+				r.Status = doctorWarn
+				r.Detail = key + " is relative and is ignored"
+				return r, true
+			}
+		}
+	}
+	if p.getenv != nil && p.getenv("XDG_CONFIG_HOME") == "" && p.getenv("OPENCODE_CONFIG") == "" {
+		if dir := harness.RememberedOpenCodeFolder(p.harnessEnv.Home); dir != "" {
+			r.Detail = "shell sets neither variable; sync targets remembered folder " + dir
+			return r, true
+		}
+	}
+	r.Detail = "OpenCode config path resolved"
+	return r, true
 }
 
 // errHeartbeatNotAvailable is returned by heartbeatFromServer when the

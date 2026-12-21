@@ -386,9 +386,9 @@ WantedBy=default.target
 	if err := cmd2.Run(); err != nil {
 		return fmt.Errorf("systemctl enable: %w", err)
 	}
-	cmd3 := sysCommand("systemctl", "--user", "start", serviceName())
+	cmd3 := sysCommand("systemctl", "--user", "restart", serviceName())
 	if err := cmd3.Run(); err != nil {
-		return fmt.Errorf("systemctl start: %w", err)
+		return fmt.Errorf("systemctl restart: %w", err)
 	}
 
 	fmt.Fprintf(stdout, "Installed and started Kei runtime service (%s).\n", serviceName())

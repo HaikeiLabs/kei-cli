@@ -648,3 +648,44 @@ func TestHarnessCheckNeverSyncedDoesNotTriggerSync(t *testing.T) {
 		t.Fatalf("exit=%d report=%+v stderr=%s", code, report, stderr.String())
 	}
 }
+
+func TestHarnessSyncUsesRememberedFolderInBackground(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("OPENCODE_CONFIG", "")
+	xdg := filepath.Join(home, "custom")
+	if err := os.MkdirAll(xdg, 0700); err != nil {
+		t.Fatal(err)
+	}
+	defaultFile := filepath.Join(home, ".config", "opencode", "opencode.json")
+	if err := os.MkdirAll(filepath.Dir(defaultFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defaultFile, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if err := harness.RememberOpenCodeFolders(harness.Env{Home: home, Getenv: os.Getenv}, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	if err := harness.RememberOpenCodeFolders(harness.Env{Home: home, Getenv: os.Getenv}, false); err != nil {
+		t.Fatal(err)
+	}
+	server := opencodeSyncServer(t)
+	var out, stderr bytes.Buffer
+	if code := syncHarnessBundle(t.Context(), runtimeConfig{ControlPlaneURL: server.URL, RuntimeToken: "synthetic"}, "opencode", false, false, &out, &stderr, server.Client(), harness.Default, harness.OSEnv(), time.Now); code != 0 {
+		t.Fatalf("sync exit %d: %s", code, stderr.String())
+	}
+	data, err := os.ReadFile(filepath.Join(xdg, "opencode", "opencode.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "git push") {
+		t.Fatal("custom target missing policy")
+	}
+	data, err = os.ReadFile(defaultFile)
+	if err != nil || string(data) != "{}" {
+		t.Fatalf("default changed: %q %v", data, err)
+	}
+}
