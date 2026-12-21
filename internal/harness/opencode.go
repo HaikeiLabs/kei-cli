@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 )
@@ -366,6 +367,10 @@ func opencodePresent(cfg []byte) map[string]bool {
 }
 
 func (openCode) missingEntries(path string, cfg []byte, allows, denies []string) ([]string, []string) {
+	return openCodeMissingEntries(path, cfg, allows, denies, false)
+}
+
+func openCodeMissingEntries(path string, cfg []byte, allows, denies []string, strict bool) ([]string, []string) {
 	if isOpenCodePlugin(path) {
 		return nil, nil
 	}
@@ -379,18 +384,23 @@ func (openCode) missingEntries(path string, cfg []byte, allows, denies []string)
 	cfg, _ = jsoncToJSON(cfg)
 	_ = json.Unmarshal(cfg, &root)
 	inForce := func(entry, decision string) bool {
+		matches := func(value any) bool {
+			return value == decision || (!strict && decision == "allow" && (value == "deny" || value == "ask"))
+		}
 		switch {
 		case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
-			return root.Permission.Skill[strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")] == decision
+			return matches(root.Permission.Skill[strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")])
 		case strings.HasPrefix(entry, "path:"):
-			return root.Permission.External[strings.TrimPrefix(entry, "path:")] == decision
+			return matches(root.Permission.External[strings.TrimPrefix(entry, "path:")])
 		case entry == "*":
-			// Never written; see mergeOpenCodePermissions.
-			return true
+			if decision == "allow" {
+				return true
+			}
+			return matches(root.Permission.Bash[entry])
 		default:
 			// The ledger tracks the bare prefix; its "prefix *" twin is
 			// written alongside it but may be the user's own key.
-			return root.Permission.Bash[entry] == decision
+			return matches(root.Permission.Bash[entry])
 		}
 	}
 	var missingAllows, missingDenies []string
@@ -421,50 +431,86 @@ func mergeOpenCodePermissions(cfg []byte, allows, denies []string) ([]byte, erro
 	permObj, ok := permission.(*orderedObject)
 	if !ok {
 		permObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := permission.(string); ok {
+			permObj.set("*", mode)
+			for _, section := range []string{"bash", "skill", "external_directory"} {
+				obj := &orderedObject{values: map[string]any{}}
+				obj.set("*", mode)
+				permObj.set(section, obj)
+			}
+		}
 	}
 	bash, _ := permObj.get("bash")
 	bashObj, ok := bash.(*orderedObject)
 	if !ok {
 		bashObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := bash.(string); ok {
+			bashObj.set("*", mode)
+		}
 	}
 	skill, _ := permObj.get("skill")
 	skillObj, ok := skill.(*orderedObject)
 	if !ok {
 		skillObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := skill.(string); ok {
+			skillObj.set("*", mode)
+		}
 	}
 	external, _ := permObj.get("external_directory")
 	externalObj, ok := external.(*orderedObject)
 	if !ok {
 		externalObj = &orderedObject{values: map[string]any{}}
+		if mode, ok := external.(string); ok {
+			externalObj.set("*", mode)
+		}
+	}
+	insertAllow := func(obj *orderedObject, key string) {
+		if _, exists := obj.get(key); exists {
+			return
+		}
+		obj.set(key, "allow")
 	}
 	apply := func(entry, decision string) {
 		switch {
 		case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
 			name := strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")
-			if _, exists := skillObj.get(name); !exists {
+			if decision == "deny" {
+				skillObj.delete(name)
 				skillObj.set(name, decision)
+			} else {
+				insertAllow(skillObj, name)
 			}
 		case strings.HasPrefix(entry, "path:"):
 			pattern := strings.TrimPrefix(entry, "path:")
-			if _, exists := externalObj.get(pattern); !exists {
+			if decision == "deny" {
+				externalObj.delete(pattern)
 				externalObj.set(pattern, decision)
+			} else {
+				insertAllow(externalObj, pattern)
 			}
 		default:
 			if entry == "*" {
-				// Never write a "*" catch-all key: unmatched commands fall
-				// back to OpenCode's native permission mode, and any
-				// user-defined "*" key is left untouched.
+				if decision == "deny" {
+					bashObj.delete(entry)
+					bashObj.set(entry, "deny")
+				}
 				return
 			}
-			// The bare prefix goes directly before its "prefix *" twin. The
-			// ledger tracks only the bare prefix, so a re-sync strips it but
-			// keeps the twin; restoring it in place keeps the file unchanged
-			// (HAI-508).
+			if decision == "deny" {
+				// OpenCode takes the last matching rule, so move both patterns
+				// after user rules, even when they already exist.
+				for _, pattern := range []string{entry, entry + " *"} {
+					bashObj.delete(pattern)
+					bashObj.set(pattern, "deny")
+				}
+				return
+			}
+			if value, exists := bashObj.get(entry); exists && value != "allow" {
+				return
+			}
+			insertAllow(bashObj, entry+" *")
 			if _, exists := bashObj.get(entry); !exists {
 				bashObj.setBefore(entry, entry+" *", decision)
-			}
-			if _, exists := bashObj.get(entry + " *"); !exists {
-				bashObj.set(entry+" *", decision)
 			}
 		}
 	}
@@ -610,4 +656,256 @@ func (openCode) mergeMCPServers(cfg []byte, remove []string, servers []mcpServer
 	return mergeMCPServersJSON(cfg, "mcp", remove, servers, func(s mcpServer) *orderedObject {
 		return orderedEntry("type", "remote", "url", s.URL, "enabled", true, "headers", orderedEntry("Authorization", "Bearer {env:"+s.AuthEnvVar+"}"))
 	})
+}
+
+// openCodeState records the pre-sync config and only the keys Kei changed.
+// It permits restoring both a local value and its relative position.
+type openCodeState struct {
+	Base    []byte            `json:"base"`
+	Written map[string]string `json:"written"`
+}
+
+func openCodePermission(data []byte) (*orderedObject, any, error) {
+	data, _ = jsoncToJSON(data)
+	if len(bytes.TrimSpace(data)) == 0 {
+		data = []byte("{}")
+	}
+	root, err := parseTopLevel(data, map[string]bool{"permission": true})
+	if err != nil {
+		return nil, nil, err
+	}
+	perm, _ := root.get("permission")
+	return root, perm, nil
+}
+
+func openCodeSection(perm any, section string) any {
+	switch p := perm.(type) {
+	case string:
+		return p
+	case *orderedObject:
+		v, _ := p.get(section)
+		return v
+	}
+	return nil
+}
+func openCodeValue(section any, key string) any {
+	switch s := section.(type) {
+	case string:
+		if key == "*" {
+			return s
+		}
+	case *orderedObject:
+		v, _ := s.get(key)
+		return v
+	}
+	return nil
+}
+func openCodePatterns(entry string) (string, []string) {
+	switch {
+	case strings.HasPrefix(entry, "Skill(") && strings.HasSuffix(entry, ")"):
+		return "skill", []string{strings.TrimSuffix(strings.TrimPrefix(entry, "Skill("), ")")}
+	case strings.HasPrefix(entry, "path:"):
+		return "external_directory", []string{strings.TrimPrefix(entry, "path:")}
+	case entry == "*":
+		return "bash", []string{entry}
+	default:
+		return "bash", []string{entry, entry + " *"}
+	}
+}
+
+func makeOpenCodeState(base, rendered []byte, r Rendered) (*openCodeState, error) {
+	_, prior, err := openCodePermission(base)
+	if err != nil {
+		return nil, err
+	}
+	_, after, err := openCodePermission(rendered)
+	if err != nil {
+		return nil, err
+	}
+	state := &openCodeState{Base: append([]byte(nil), base...), Written: map[string]string{}}
+	record := func(entry, decision string) {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			old := openCodeValue(openCodeSection(prior, section), pattern)
+			got := openCodeValue(openCodeSection(after, section), pattern)
+			if got == decision && (!reflect.DeepEqual(old, got) || decision == "deny") {
+				state.Written[section+"\x00"+pattern] = decision
+			}
+		}
+	}
+	for _, entry := range r.Allows {
+		record(entry, "allow")
+	}
+	for _, entry := range r.Denies {
+		record(entry, "deny")
+	}
+	if len(state.Written) == 0 {
+		return nil, nil
+	}
+	return state, nil
+}
+
+func restoreOpenCodeState(data []byte, state *openCodeState) ([]byte, error) {
+	if len(state.Written) == 0 {
+		return data, nil
+	}
+	root, current, err := openCodePermission(data)
+	if err != nil {
+		return nil, err
+	}
+	_, before, err := openCodePermission(state.Base)
+	if err != nil {
+		return nil, err
+	}
+	p, ok := current.(*orderedObject)
+	if !ok {
+		return data, nil
+	}
+	for _, section := range []string{"bash", "skill", "external_directory"} {
+		sectionValue, _ := p.get(section)
+		obj, ok := sectionValue.(*orderedObject)
+		if !ok {
+			continue
+		}
+		original := openCodeSection(before, section)
+		orig, ok := original.(*orderedObject)
+		if !ok {
+			orig = &orderedObject{values: map[string]any{}}
+			if mode, ok := original.(string); ok {
+				orig.set("*", mode)
+			}
+		}
+		removed := map[string]bool{}
+		for key, written := range state.Written {
+			sec, pattern, ok := strings.Cut(key, "\x00")
+			if !ok || sec != section {
+				continue
+			}
+			if value, ok := obj.get(pattern); ok && value == written {
+				obj.delete(pattern)
+				removed[pattern] = true
+			}
+		}
+		next := ""
+		for i := len(orig.keys) - 1; i >= 0; i-- {
+			key := orig.keys[i]
+			if removed[key] {
+				obj.setBefore(key, next, orig.values[key])
+			}
+			if _, ok := obj.get(key); ok {
+				next = key
+			}
+		}
+		if mode, ok := original.(string); ok && len(obj.keys) == 1 {
+			if v, ok := obj.get("*"); ok && v == mode {
+				p.set(section, mode)
+				continue
+			}
+		}
+		if original == nil && len(obj.keys) == 0 {
+			p.delete(section)
+		}
+	}
+	if mode, ok := before.(string); ok {
+		same := true
+		for _, key := range p.keys {
+			if key != "*" && key != "bash" && key != "skill" && key != "external_directory" {
+				same = false
+				break
+			}
+			v, _ := p.get(key)
+			if v != mode {
+				same = false
+				break
+			}
+		}
+		if same {
+			root.set("permission", mode)
+		}
+	}
+	return marshalOrdered(root, "  ")
+}
+
+// removeLegacyOpenCodeAllows removes the v0.10.3 ledger's owned allows,
+// including the wildcard twin that the old renderer wrote beside each shell rule.
+func removeLegacyOpenCodeAllows(data []byte, entries []string) ([]byte, map[string]string, error) {
+	if len(entries) == 0 {
+		return data, nil, nil
+	}
+	root, permission, err := openCodePermission(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	p, ok := permission.(*orderedObject)
+	if !ok {
+		return data, nil, nil
+	}
+	removed := map[string]string{}
+	for _, entry := range entries {
+		section, patterns := openCodePatterns(entry)
+		value, _ := p.get(section)
+		obj, ok := value.(*orderedObject)
+		if !ok {
+			continue
+		}
+		for _, pattern := range patterns {
+			if value, ok := obj.get(pattern); ok && value == "allow" {
+				obj.delete(pattern)
+				removed[section+"\x00"+pattern] = "allow"
+			}
+		}
+	}
+	if len(removed) == 0 {
+		return data, removed, nil
+	}
+	out, err := marshalOrdered(root, "  ")
+	return out, removed, err
+}
+
+// retiredOpenCodeAllows reports owned allows the new render no longer grants.
+func retiredOpenCodeAllows(data []byte, written map[string]string, r Rendered) []string {
+	_, permission, err := openCodePermission(data)
+	if err != nil {
+		return nil
+	}
+	granted := map[string]bool{}
+	for _, entry := range r.Allows {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			granted[section+"\x00"+pattern] = true
+		}
+	}
+	for _, entry := range r.Denies {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			delete(granted, section+"\x00"+pattern)
+		}
+	}
+	var removed []string
+	for key, decision := range written {
+		section, pattern, ok := strings.Cut(key, "\x00")
+		if ok && decision == "allow" && !granted[key] && openCodeValue(openCodeSection(permission, section), pattern) == "allow" {
+			removed = append(removed, pattern)
+		}
+	}
+	slices.Sort(removed)
+	return removed
+}
+
+func changedOpenCodeRules(data []byte, denies []string) []string {
+	_, permission, err := openCodePermission(data)
+	if err != nil {
+		return nil
+	}
+	var changed []string
+	for _, entry := range denies {
+		section, patterns := openCodePatterns(entry)
+		for _, pattern := range patterns {
+			value := openCodeValue(openCodeSection(permission, section), pattern)
+			if value != nil && value != "deny" {
+				changed = append(changed, pattern)
+			}
+		}
+	}
+	return changed
 }

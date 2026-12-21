@@ -685,13 +685,34 @@ func checkHarnessDrift(ctx context.Context, config runtimeConfig, kindFilter str
 		for _, h := range harnesses {
 			rendered, err := h.Render(bundle)
 			if err != nil {
-				fmt.Fprintf(stderr, "harness sync --check: %v\n", err)
-				return 2
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+				continue
+			}
+			if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
+				stale, err := harness.CursorStaleAllows(env, rendered)
+				if err != nil {
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+					continue
+				}
+				if len(stale) > 0 {
+					var entries []harness.DriftEntry
+					file := ""
+					if targets, err := h.Targets(env); err == nil && len(targets) > 0 {
+						file = targets[0].Path
+					}
+					for _, pattern := range stale {
+						entries = append(entries, harness.DriftEntry{File: file, Effect: "allow", Entry: pattern})
+					}
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftDetected, Stale: entries})
+				} else {
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftUnsupported})
+				}
+				continue
 			}
 			drift, err := harness.CheckDrift(h, env, rendered)
 			if err != nil {
-				fmt.Fprintf(stderr, "harness sync --check: %s: %v\n", h.Kind(), err)
-				return 2
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+				continue
 			}
 			report.Add(drift)
 		}
@@ -852,6 +873,50 @@ func selectHarnesses(registry *harness.Registry, env harness.Env, kindFilter str
 	return []harness.Harness{h}, nil
 }
 
+type syncReportStatusError struct{ Status int }
+
+func (e *syncReportStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
+
+func safeSyncDetail(err error) string {
+	var file *harness.SyncFileError
+	if errors.As(err, &file) {
+		return safeSyncPath(file.Path) + ": " + file.Detail
+	}
+	var path *os.PathError
+	if errors.As(err, &path) {
+		detail := "file operation failed"
+		if errors.Is(err, os.ErrPermission) {
+			detail = "permission denied"
+		} else if errors.Is(err, os.ErrNotExist) {
+			detail = "file not found"
+		}
+		return safeSyncPath(path.Path) + ": " + detail
+	}
+	var status *syncReportStatusError
+	if errors.As(err, &status) {
+		return fmt.Sprintf("HTTP %d", status.Status)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "request timed out"
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return "permission denied"
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) {
+		return "network request failed"
+	}
+	return "operation failed"
+}
+func safeSyncPath(path string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return '?'
+		}
+		return r
+	}, path)
+}
+
 func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter string, dryRun, noHook bool, stdout, stderr io.Writer, client *http.Client, registry *harness.Registry, env harness.Env, now func() time.Time) int {
 	bundle, payload, err := fetchHarnessBundle(ctx, config, client)
 	if err != nil {
@@ -859,8 +924,15 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		return 1
 	}
 	if !bundle.NotAfter.After(now()) {
-		if err := registry.ExpireEntries(env, now()); err != nil {
-			fmt.Fprintf(stderr, "harness sync: remove expired allows: %v\n", err)
+		if err := registry.ExpireEntriesWithOutput(env, now(), stdout); err != nil {
+			var failures *harness.ExpiryErrors
+			if errors.As(err, &failures) {
+				for _, failure := range failures.Failures {
+					fmt.Fprintf(stderr, "harness sync: %s: apply_failed: %s\n", failure.Kind, safeSyncDetail(failure.Err))
+				}
+			} else {
+				fmt.Fprintf(stderr, "harness sync: remove expired allows: %s\n", safeSyncDetail(err))
+			}
 			return 1
 		}
 		fmt.Fprintln(stdout, "Harness policy bundle expired; removed Kei-written allow entries. Run kei harness sync after renewing the runtime bundle.")
@@ -877,17 +949,49 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		fmt.Fprintln(stdout, "No harness kinds detected locally; use --harness KIND to sync a specific one.")
 		return 0
 	}
-	var desktopApplied bool
+	var desktopApplied, failed bool
 	for _, h := range harnesses {
 		rendered, err := h.Render(bundle)
 		if err != nil {
-			fmt.Fprintf(stderr, "harness sync: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "harness sync: %s: render_failed: %s\n", h.Kind(), safeSyncDetail(err))
+			failed = true
+			continue
+		}
+		if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
+			stale, err := harness.CursorStaleAllows(env, rendered)
+			if err == nil {
+				err = harness.RemoveCursorStaleAllows(env, stale, dryRun, now())
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "harness sync: cursor: apply_failed: %s\n", safeSyncDetail(err))
+				if targets, targetErr := h.Targets(env); targetErr == nil && len(targets) > 0 {
+					for _, pattern := range stale {
+						fmt.Fprintf(stdout, "Cursor: remove old allow rule %s from %s by hand\n", safeSyncPath(pattern), safeSyncPath(targets[0].Path))
+					}
+				}
+				failed = true
+				continue
+			}
+			for _, pattern := range stale {
+				if dryRun {
+					fmt.Fprintf(stdout, "Cursor: would remove old allow rule %s; add it again yourself if you still want it (would record in %s)\n", safeSyncPath(pattern), safeSyncPath(harness.RemovalLogPath(env)))
+				} else {
+					fmt.Fprintf(stdout, "Cursor: removed old allow rule %s; add it again yourself if you still want it (recorded in %s)\n", safeSyncPath(pattern), safeSyncPath(harness.RemovalLogPath(env)))
+				}
+			}
+			if kindFilter != "" {
+				fmt.Fprintln(stderr, "harness sync: cursor: not_supported_for_policies")
+				failed = true
+			} else {
+				fmt.Fprintln(stdout, "cursor: not supported for these policies")
+			}
+			continue
 		}
 		result, err := h.Apply(ctx, rendered, harness.ApplyOpts{Env: env, DryRun: dryRun, NoHook: noHook, Out: stdout, Now: now()})
 		if err != nil {
-			fmt.Fprintf(stderr, "harness sync: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "harness sync: %s: apply_failed: %s\n", h.Kind(), safeSyncDetail(err))
+			failed = true
+			continue
 		}
 		if result.Skipped {
 			printLines(stdout, result.Notes)
@@ -906,8 +1010,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 			// successful local sync against the installation instead.
 			if registered := findRegisteredHarness(bundle, h.Kind()); registered != nil {
 				if err := reportHarnessSync(ctx, client, config, *registered, bundle, payload, now()); err != nil {
-					fmt.Fprintf(stderr, "harness sync: report sync for %s: %v\n", registered.AgentID, err)
-					return 1
+					fmt.Fprintf(stderr, "harness sync: %s: report_failed: %s\n", h.Kind(), safeSyncDetail(err))
+					failed = true
+					continue
 				}
 				// HAI-641: the skills inventory is advisory. Until the catalog
 				// accepts installed_skills, a 400/404 only warns.
@@ -915,8 +1020,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 					fmt.Fprintf(stderr, "harness sync: report installed skills for %s: %v\n", registered.AgentID, err)
 				}
 			} else if err := reportDesktopHarnessSync(ctx, client, config, h.Kind(), bundle, payload, now()); err != nil {
-				fmt.Fprintf(stderr, "harness sync: report desktop sync for %s: %v\n", h.Kind(), err)
-				return 1
+				fmt.Fprintf(stderr, "harness sync: %s: report_failed: %s\n", h.Kind(), safeSyncDetail(err))
+				failed = true
+				continue
 			}
 		}
 		printLines(stdout, result.Notes)
@@ -934,6 +1040,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 	// kei skills install exits non-zero on it.
 	if err := installOrgSkills(ctx, config, bundle, harnesses, dryRun, true, stdout, stderr, env, now()); err != nil {
 		fmt.Fprintf(stderr, "harness sync: skills not installed: %v (retry with kei skills install)\n", err)
+	}
+	if failed {
+		return 1
 	}
 	return 0
 }
@@ -1048,7 +1157,7 @@ func reportHarnessSync(ctx context.Context, client *http.Client, config runtimeC
 		return err
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("runtime sync report returned HTTP %d", status)
+		return &syncReportStatusError{Status: status}
 	}
 	return nil
 }
@@ -1105,7 +1214,7 @@ func reportDesktopHarnessSync(ctx context.Context, client *http.Client, config r
 		return err
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("runtime desktop sync report returned HTTP %d", status)
+		return &syncReportStatusError{Status: status}
 	}
 	return nil
 }

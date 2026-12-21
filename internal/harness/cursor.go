@@ -1,13 +1,16 @@
 package harness
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 )
 
 // cursor renders Kei policy into the Cursor CLI's native permission store:
@@ -280,4 +283,107 @@ func mergeCursorPermissions(cfg []byte, allows, denies []string) ([]byte, error)
 	}
 	root.set("permissions", permObj)
 	return marshalOrdered(root, "  ")
+}
+
+// CursorStaleAllows identifies ledger-owned allows no longer in the bundle.
+func CursorStaleAllows(env Env, r Rendered) ([]string, error) {
+	ledgerFile := ledgerPath(env, "cursor")
+	ledgerData, err := os.ReadFile(ledgerFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ledger syncLedger
+	if err := json.Unmarshal(ledgerData, &ledger); err != nil {
+		return nil, syncFileError(ledgerFile, ledgerData, err)
+	}
+	if ledger.HarnessID != "cursor" || ledger.Kind != "cursor" {
+		return nil, &SyncFileError{Path: ledgerFile, Detail: "invalid ledger"}
+	}
+	path := cursorConfigPath(env)
+	record := ledger.Files[path]
+	var candidates []string
+	for _, entry := range record.AllowEntries {
+		if !slices.Contains(r.Allows, entry) || slices.Contains(r.Denies, entry) {
+			candidates = append(candidates, entry)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return candidates, err
+	}
+	var config struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return candidates, syncFileError(path, data, err)
+	}
+	var stale []string
+	for _, entry := range candidates {
+		if slices.Contains(config.Permissions.Allow, entry) {
+			stale = append(stale, entry)
+		}
+	}
+	slices.Sort(stale)
+	return stale, nil
+}
+
+// RemoveCursorStaleAllows removes only the named ledger-owned allows.
+func RemoveCursorStaleAllows(env Env, entries []string, dryRun bool, now time.Time) error {
+	if len(entries) == 0 || dryRun {
+		return nil
+	}
+	path := cursorConfigPath(env)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var config struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return syncFileError(path, data, err)
+	}
+	var occurrences []string
+	for _, entry := range config.Permissions.Allow {
+		if slices.Contains(entries, entry) {
+			occurrences = append(occurrences, entry)
+		}
+	}
+	cleaned, err := (cursor{}).removeManaged(data, occurrences, nil)
+	if err != nil {
+		return syncFileError(path, data, err)
+	}
+	w := newSyncWrite(now)
+	if !bytes.Equal(data, cleaned) {
+		if err := w.write(path, cleaned); err != nil {
+			return w.rollback(err)
+		}
+	}
+	if err := logRemovedAllows(env, "cursor", entries, now); err != nil {
+		return w.rollback(err)
+	}
+	// The removed allows are no longer Kei's: if the user adds one again, the
+	// next sync must leave it.
+	ledgerFile := ledgerPath(env, "cursor")
+	ledger := readLedger(ledgerFile)
+	record := ledger.Files[path]
+	record.AllowEntries = slices.DeleteFunc(record.AllowEntries, func(entry string) bool { return slices.Contains(entries, entry) })
+	ledger.Files[path] = record
+	if err := writeLedger(ledgerFile, ledger); err != nil {
+		return w.rollback(err)
+	}
+	return w.pruneEarlier()
 }
