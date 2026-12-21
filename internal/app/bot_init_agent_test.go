@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -90,4 +91,46 @@ func TestBotInitWithAgentCreates(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBotInitStopsWhenSessionFails: when the login session cannot be opened
+// for the agent check, bot init reports it and creates nothing (review nit on
+// #358: it used to print the error and create the bot anyway).
+func TestBotInitStopsWhenSessionFails(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		t.Errorf("unexpected request %s %s", r.Method, r.Path)
+		w.WriteHeader(http.StatusTeapot)
+	})
+	fake.workspacesJSON = `[{"id":"` + testWorkspaceID + `","name":"Main"}]`
+	var out, errOut bytes.Buffer
+	code := runBotInitCommand([]string{"--platform", "cli", "--name", "support-bot", "--agent", addAgentID, "--workspace", "Main"}, &out, &errOut, http.DefaultClient, &failingSecondLoad{credentialStore: store})
+	var writes []consoleRequest
+	for _, r := range fake.all() {
+		if r.Method != http.MethodGet {
+			writes = append(writes, r)
+		}
+	}
+	if code != 1 || out.String() != "" || len(writes) != 0 {
+		t.Fatalf("exit=%d stdout=%q writes=%v stderr=%q; want 1 and nothing created", code, out.String(), writes, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "kei login") {
+		t.Errorf("stderr = %q, want the error that says to log in", errOut.String())
+	}
+}
+
+// failingSecondLoad fails only the second Load, the one that opens the session
+// for the agent check; workspace resolution before it and the create after it
+// still get the token.
+type failingSecondLoad struct {
+	credentialStore
+	loads int
+}
+
+func (s *failingSecondLoad) Load(serverURL string) (string, error) {
+	s.loads++
+	if s.loads == 2 {
+		return "", errors.New("keychain unavailable")
+	}
+	return s.credentialStore.Load(serverURL)
 }
