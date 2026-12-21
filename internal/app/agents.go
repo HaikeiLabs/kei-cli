@@ -200,6 +200,34 @@ func (s *apiSession) agentOutsideBotWorkspace(installationID, agentID string) st
 		agent.Name, where, bot.DisplayName, label(workspaceID), terminalSafe(workspaceID))
 }
 
+// agentOutsideWorkspace says why bot init cannot use the agent in the
+// workspace, naming both, before anything is created. It returns "" when the
+// agent is in the workspace and whenever it cannot tell: the server decides
+// then, as for kei bot agents add.
+func (s *apiSession) agentOutsideWorkspace(agentID, workspaceID string) string {
+	agent, err := s.agent(agentID)
+	if err != nil || agentWorkspaceOf(agent) == workspaceID {
+		return ""
+	}
+	names := s.workspaceNames()
+	label := func(id string) string {
+		if names[id] == "" {
+			return "workspace " + terminalSafe(id)
+		}
+		return fmt.Sprintf("workspace %q", terminalSafe(names[id]))
+	}
+	where := "is not in any workspace"
+	if id := agentWorkspaceOf(agent); id != "" {
+		where = "is in " + label(id)
+	}
+	listArg := workspaceID
+	if name := names[workspaceID]; name != "" && !strings.ContainsAny(name, " \t\n'\"$`\\;|&<>()*?![]{}") {
+		listArg = name
+	}
+	return fmt.Sprintf("agent %q %s, not %s from --workspace. A bot can only use agents of its own workspace. Nothing was created.\nList the agents you can use with: kei agents list --workspace %s",
+		terminalSafe(agent.Name), where, label(workspaceID), terminalSafe(listArg))
+}
+
 // agent reads one agent of the organization, in any workspace.
 func (s *apiSession) agent(id string) (*agentRead, error) {
 	_, payload, err := s.do(http.MethodGet, "/api/v1/agents/"+url.PathEscape(id), url.Values{"org_id": {s.orgID}}, nil)
