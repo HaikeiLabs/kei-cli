@@ -182,6 +182,8 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runDiagnosticsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "overview":
 		return runOverviewCommand(args, stdout, stderr, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "org":
+		return runOrgCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "workspaces":
 		return runWorkspaceCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "users":

@@ -34,6 +34,8 @@ var cliSubcommands = map[string]map[string]bool{
 	"invitations":             {"list": true, "revoke": true},
 	"harness":                 {"add": true, "list": true, "remove": true, "sync": true},
 	"model-profiles":          {"list": true, "get": true, "create": true, "update": true, "delete": true, "set-default": true, "assign": true, "unassign": true, "assignment": true, "set-agent-default": true, "readiness": true, "test": true},
+	"org":                     {"get": true, "update": true, "settings": true},
+	"org.settings":            {"get": true, "update": true},
 	"policies":                {"list": true, "get": true, "create": true, "update": true, "delete": true, "import": true},
 	"runtime":                 {"bootstrap": true, "heartbeat": true, "service": true},
 	"runtime.service":         {"install": true, "uninstall": true, "status": true},
