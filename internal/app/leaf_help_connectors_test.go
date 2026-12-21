@@ -50,7 +50,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			command:  "connectors",
 			args:     []string{"update", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei connectors update CONNECTOR_ID [flags]",
+			wantOut:  "Usage: kei connectors update CONNECTOR [flags]",
 			wantErr:  "",
 		},
 		{
@@ -58,7 +58,39 @@ func TestLeafHelpConnectors(t *testing.T) {
 			args:     []string{"update", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei connectors update CONNECTOR_ID [flags]",
+			wantErr:  "Usage: kei connectors update CONNECTOR [flags]",
+		},
+
+		// ---- connectors enable ----
+		{
+			command:  "connectors",
+			args:     []string{"enable", "-h"},
+			wantCode: 0,
+			wantOut:  "Usage: kei connectors enable CONNECTOR [flags]",
+			wantErr:  "",
+		},
+		{
+			command:  "connectors",
+			args:     []string{"enable", "--definitely-unknown"},
+			wantCode: 2,
+			wantOut:  "",
+			wantErr:  "Usage: kei connectors enable CONNECTOR [flags]",
+		},
+
+		// ---- connectors disable ----
+		{
+			command:  "connectors",
+			args:     []string{"disable", "-h"},
+			wantCode: 0,
+			wantOut:  "Usage: kei connectors disable CONNECTOR [flags]",
+			wantErr:  "",
+		},
+		{
+			command:  "connectors",
+			args:     []string{"disable", "--definitely-unknown"},
+			wantCode: 2,
+			wantOut:  "",
+			wantErr:  "Usage: kei connectors disable CONNECTOR [flags]",
 		},
 
 		// ---- connectors connect ----
@@ -146,7 +178,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			command:  "connectors",
 			args:     []string{"manifests", "list", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei connectors manifests list CONNECTOR_ID [flags]",
+			wantOut:  "Usage: kei connectors manifests list CONNECTOR [flags]",
 			wantErr:  "",
 		},
 		{
@@ -154,7 +186,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			args:     []string{"manifests", "list", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei connectors manifests list CONNECTOR_ID [flags]",
+			wantErr:  "Usage: kei connectors manifests list CONNECTOR [flags]",
 		},
 
 		// ---- connectors manifests show ----
@@ -162,7 +194,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			command:  "connectors",
 			args:     []string{"manifests", "show", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei connectors manifests show CONNECTOR_ID [MANIFEST_ID] [flags]",
+			wantOut:  "Usage: kei connectors manifests show CONNECTOR [MANIFEST_ID] [flags]",
 			wantErr:  "",
 		},
 		{
@@ -170,7 +202,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			args:     []string{"manifests", "show", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei connectors manifests show CONNECTOR_ID [MANIFEST_ID] [flags]",
+			wantErr:  "Usage: kei connectors manifests show CONNECTOR [MANIFEST_ID] [flags]",
 		},
 
 		// ---- connectors manifests approve ----
@@ -178,7 +210,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			command:  "connectors",
 			args:     []string{"manifests", "approve", "-h"},
 			wantCode: 0,
-			wantOut:  "Usage: kei connectors manifests approve CONNECTOR_ID [MANIFEST_ID] [flags]",
+			wantOut:  "Usage: kei connectors manifests approve CONNECTOR [MANIFEST_ID] [flags]",
 			wantErr:  "",
 		},
 		{
@@ -186,7 +218,7 @@ func TestLeafHelpConnectors(t *testing.T) {
 			args:     []string{"manifests", "approve", "--definitely-unknown"},
 			wantCode: 2,
 			wantOut:  "",
-			wantErr:  "Usage: kei connectors manifests approve CONNECTOR_ID [MANIFEST_ID] [flags]",
+			wantErr:  "Usage: kei connectors manifests approve CONNECTOR [MANIFEST_ID] [flags]",
 		},
 
 		// ---- connectors templates ----
