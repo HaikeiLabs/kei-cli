@@ -90,7 +90,7 @@ func runAgentCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, cl
 		fmt.Fprintf(stderr, "agents create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created agent %s (%s).\n", created.Name, created.ID)
+	safeFprintf(stdout, "Created agent %s (%s).\n", created.Name, created.ID)
 	return 0
 }
 
@@ -142,7 +142,7 @@ func runAgentList(args []string, stdout, stderr io.Writer, client *http.Client, 
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tNAME\tDESCRIPTION")
 	for _, agent := range agents {
-		fmt.Fprintf(table, "%s\t%s\t%s\n", agent.ID, agent.Name, agent.Description)
+		safeFprintf(table, "%s\t%s\t%s\n", agent.ID, agent.Name, agent.Description)
 	}
 	_ = table.Flush()
 	return 0
@@ -205,7 +205,7 @@ func runAgentGroupMembership(args []string, add bool, stdout, stderr io.Writer, 
 		fmt.Fprintf(stderr, "groups members %s: %v\n", verb, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "%s agent %s %s group %s.\n", map[bool]string{true: "Added", false: "Removed"}[add], *agent, map[bool]string{true: "to", false: "from"}[add], pos[0])
+	safeFprintf(stdout, "%s agent %s %s group %s.\n", map[bool]string{true: "Added", false: "Removed"}[add], *agent, map[bool]string{true: "to", false: "from"}[add], pos[0])
 	return 0
 }
 

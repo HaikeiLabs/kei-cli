@@ -124,7 +124,7 @@ func runGroupsList(args []string, stdout, stderr io.Writer, client *http.Client,
 	for _, g := range groups {
 		members, err := listServicePrincipalGroupMembers(session, workspaceID, g.ID)
 		if err != nil {
-			fmt.Fprintf(stderr, "groups list: group %s: %v\n", g.ID, err)
+			safeFprintf(stderr, "groups list: group %s: %v\n", g.ID, err)
 			return 1
 		}
 		counts[g.ID] = len(g.Users) + len(members)
@@ -152,7 +152,7 @@ func runGroupsList(args []string, stdout, stderr io.Writer, client *http.Client,
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tNAME\tMEMBERS")
 	for _, g := range groups {
-		fmt.Fprintf(table, "%s\t%s\t%d\n", g.ID, g.Name, counts[g.ID])
+		safeFprintf(table, "%s\t%s\t%d\n", g.ID, g.Name, counts[g.ID])
 	}
 	_ = table.Flush()
 	return 0
@@ -208,7 +208,7 @@ func runGroupsCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 		_, _ = stdout.Write(payload)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Created group %s.\nGroup ID: %s\n", created.Name, created.ID)
+	safeFprintf(stdout, "Created group %s.\nGroup ID: %s\n", created.Name, created.ID)
 	return 0
 }
 
@@ -261,7 +261,7 @@ func runGroupsDelete(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 		if len(refs) > 0 {
 			fmt.Fprintf(stderr, "groups delete: %d policy(s) reference group %q; use --force to delete anyway\n", len(refs), groupName)
 			for _, p := range refs {
-				fmt.Fprintf(stderr, "  %s (%s -> %s)\n", p.Name, p.srcDisplay(), p.dstDisplay())
+				safeFprintf(stderr, "  %s (%s -> %s)\n", p.Name, p.srcDisplay(), p.dstDisplay())
 			}
 			return 1
 		}
@@ -500,7 +500,7 @@ func runGroupsMembersList(args []string, stdout, stderr io.Writer, client *http.
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "USER ID\tEMAIL\tNAME")
 	for _, u := range group.Users {
-		fmt.Fprintf(table, "%s\t%s\t%s\n", u.Sub, u.Email, u.Name)
+		safeFprintf(table, "%s\t%s\t%s\n", u.Sub, u.Email, u.Name)
 	}
 	_ = table.Flush()
 	return 0

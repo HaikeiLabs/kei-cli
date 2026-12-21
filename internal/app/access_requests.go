@@ -445,7 +445,7 @@ func runAccessRequestDeny(args []string, stdout, stderr io.Writer, stdin io.Read
 	if *jsonOutput {
 		return writeIndentedJSON(stdout, stderr, command, payload)
 	}
-	fmt.Fprintf(stdout, "Denied access request %s: %s does not get access to %s in workspace %s.\n", id, who, request.target(), s.workspaceLabel())
+	safeFprintf(stdout, "Denied access request %s: %s does not get access to %s in workspace %s.\n", id, who, request.target(), s.workspaceLabel())
 	return 0
 }
 

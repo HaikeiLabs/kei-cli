@@ -263,7 +263,7 @@ func runSkillsStatus(stdout, stderr io.Writer, client *http.Client) int {
 			state = "out of date"
 			stale++
 		}
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", row.Name, shortSkillHash(row.Installed), state)
+		safeFprintf(stdout, "%s\t%s\t%s\n", row.Name, shortSkillHash(row.Installed), state)
 	}
 	fmt.Fprintf(stdout, "%d of %d Haikei skills are out of date.\n", stale, len(rows))
 	return 0

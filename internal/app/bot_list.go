@@ -103,7 +103,7 @@ func runBotListCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 			if item.LastHeartbeatAt != nil {
 				heartbeat = harness.RelativeTime(time.Since(*item.LastHeartbeatAt))
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", item.ID, item.DisplayName, item.Platform, item.Status, ephemeral, version, workspaces, heartbeat)
+			safeFprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", item.ID, item.DisplayName, item.Platform, item.Status, ephemeral, version, workspaces, heartbeat)
 		}
 		_ = tw.Flush()
 	}

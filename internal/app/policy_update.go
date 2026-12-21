@@ -111,11 +111,11 @@ func runPolicyUpdate(args []string, stdout, stderr io.Writer, client *http.Clien
 		fmt.Fprintf(stderr, "policy update: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Updated policy %s (%s).\n", updated.ID, updated.Name)
+	safeFprintf(stdout, "Updated policy %s (%s).\n", updated.ID, updated.Name)
 	if target := updated.dstDisplay(); target != "" {
-		fmt.Fprintf(stdout, "Target:  %s (%s)\n", target, updated.effectDisplay())
+		safeFprintf(stdout, "Target:  %s (%s)\n", target, updated.effectDisplay())
 	}
-	fmt.Fprintf(stdout, "Enabled: %t\n", updated.Enabled)
+	safeFprintf(stdout, "Enabled: %t\n", updated.Enabled)
 	return 0
 }
 
@@ -150,26 +150,26 @@ type policyDecision struct {
 }
 
 func printPolicyDecision(w io.Writer, d policyDecision) {
-	fmt.Fprintf(w, "Decision: %s\n", d.Decision)
+	safeFprintf(w, "Decision: %s\n", d.Decision)
 	if d.DecidedBy == "" {
 		fmt.Fprintln(w, "Deciding rule: (none)")
 	} else {
-		fmt.Fprintf(w, "Deciding rule: %s\n", d.DecidedBy)
+		safeFprintf(w, "Deciding rule: %s\n", d.DecidedBy)
 	}
 	if len(d.Outranked) > 0 {
 		fmt.Fprintln(w, "Outranked:")
 		for _, rule := range d.Outranked {
-			fmt.Fprintf(w, "  %s\n", rule)
+			safeFprintf(w, "  %s\n", rule)
 		}
 	}
 	if d.ReasonCode != nil && *d.ReasonCode != "" {
-		fmt.Fprintf(w, "Reason code: %s\n", *d.ReasonCode)
+		safeFprintf(w, "Reason code: %s\n", *d.ReasonCode)
 	}
 	if d.SyntaxCode != nil && *d.SyntaxCode != "" {
-		fmt.Fprintf(w, "Shell syntax: %s\n", *d.SyntaxCode)
+		safeFprintf(w, "Shell syntax: %s\n", *d.SyntaxCode)
 	}
 	if d.FailingStage != nil {
-		fmt.Fprintf(w, "Failing stage: %d\n", *d.FailingStage)
+		safeFprintf(w, "Failing stage: %d\n", *d.FailingStage)
 	}
 	if len(d.Stages) > 0 {
 		fmt.Fprintln(w, "Stages:")
@@ -178,12 +178,12 @@ func printPolicyDecision(w io.Writer, d policyDecision) {
 			if s.DecidedBy != "" {
 				line += "  (" + s.DecidedBy + ")"
 			}
-			fmt.Fprintln(w, line)
+			safeFprintln(w, line)
 		}
 	}
 	if d.Hint != nil && *d.Hint != "" {
 		fmt.Fprintln(w, "Hint:")
-		fmt.Fprintln(w, *d.Hint)
+		safeFprintln(w, *d.Hint)
 	}
 }
 

@@ -524,7 +524,7 @@ func runPoliciesList(group string, args []string, stdout, stderr io.Writer, clie
 		if p.Enabled {
 			enabled = "yes"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
 	}
 	_ = table.Flush()
 	return 0
@@ -578,14 +578,14 @@ func runPoliciesGet(group string, args []string, stdout, stderr io.Writer, clien
 	if p.Enabled {
 		enabled = "yes"
 	}
-	fmt.Fprintf(stdout, "ID:          %s\nName:        %s\nSource:      %s\nTarget:      %s\nEffect:      %s\nEnabled:     %s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
+	safeFprintf(stdout, "ID:          %s\nName:        %s\nSource:      %s\nTarget:      %s\nEffect:      %s\nEnabled:     %s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
 	if p.Description != "" {
-		fmt.Fprintf(stdout, "Description: %s\n", p.Description)
+		safeFprintf(stdout, "Description: %s\n", p.Description)
 	}
 	if p.AgentID != nil {
-		fmt.Fprintf(stdout, "Agent:       %s\n", *p.AgentID)
+		safeFprintf(stdout, "Agent:       %s\n", *p.AgentID)
 	}
-	fmt.Fprintf(stdout, "Created:     %s\nUpdated:     %s\n", p.CreatedAt, p.UpdatedAt)
+	safeFprintf(stdout, "Created:     %s\nUpdated:     %s\n", p.CreatedAt, p.UpdatedAt)
 	return 0
 }
 
@@ -652,7 +652,7 @@ func runPoliciesCreate(args []string, stdout, stderr io.Writer, client *http.Cli
 		fmt.Fprintf(stderr, "policies create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, *srcPattern, *dstPattern, *effect, created.ID)
+	safeFprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, *srcPattern, *dstPattern, *effect, created.ID)
 	return 0
 }
 
@@ -768,9 +768,9 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 		fmt.Fprintf(stderr, "policy create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, src, target, effect, created.ID)
+	safeFprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, src, target, effect, created.ID)
 	if chosen != nil {
-		fmt.Fprintf(stdout, "Connector: %s (%s)\n", chosen.label(), chosen.ID)
+		safeFprintf(stdout, "Connector: %s (%s)\n", chosen.label(), chosen.ID)
 	}
 	return 0
 }
@@ -861,14 +861,14 @@ func chooseToolGrantConnector(session *policySession, requested string, none boo
 	}
 	switch len(list) {
 	case 1:
-		fmt.Fprintf(stderr, "Using connector %s (%s), the only connector in this workspace. Pass --connector to choose another or --no-connector to grant the tool without connector credentials.\n", list[0].label(), list[0].ID)
+		safeFprintf(stderr, "Using connector %s (%s), the only connector in this workspace. Pass --connector to choose another or --no-connector to grant the tool without connector credentials.\n", list[0].label(), list[0].ID)
 		return &list[0], nil
 	case 0:
 		fmt.Fprintf(stderr, "Warning: %s: this workspace has no connectors.\n", connectorCredentialWarning)
 	default:
 		fmt.Fprintf(stderr, "Warning: %s. This workspace has %d connectors; pass --connector to name one:\n", connectorCredentialWarning, len(list))
 		for _, c := range list {
-			fmt.Fprintf(stderr, "  %s (%s)\n", c.label(), c.ID)
+			safeFprintf(stderr, "  %s (%s)\n", c.label(), c.ID)
 		}
 	}
 	return nil, nil
@@ -1133,7 +1133,7 @@ func runPoliciesUpdate(args []string, stdout, stderr io.Writer, client *http.Cli
 		fmt.Fprintf(stderr, "policies update: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Updated policy %s (%s).\n", updated.ID, updated.Name)
+	safeFprintf(stdout, "Updated policy %s (%s).\n", updated.ID, updated.Name)
 	return 0
 }
 

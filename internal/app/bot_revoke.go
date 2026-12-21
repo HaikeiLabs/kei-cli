@@ -95,6 +95,6 @@ func runBotLifecycleCommand(action string, args []string, stdout, stderr io.Writ
 		_ = json.NewEncoder(stdout).Encode(map[string]string{"installation_id": id, "status": state, "message": "The runtime's token stops working immediately."})
 		return 0
 	}
-	fmt.Fprintf(stdout, "Runtime installation %s %s. The runtime's token stops working immediately.\n", id, state)
+	safeFprintf(stdout, "Runtime installation %s %s. The runtime's token stops working immediately.\n", id, state)
 	return 0
 }

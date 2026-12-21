@@ -94,10 +94,10 @@ func agentWorkspaceMismatch(command, agentName, agentWorkspace, requested, raw s
 		return false
 	}
 	if agentWorkspace == "" {
-		fmt.Fprintf(stderr, "%s: agent %q is not in any workspace, so --workspace %s (%s) does not match; rerun without --workspace\n", command, agentName, raw, requested)
+		safeFprintf(stderr, "%s: agent %q is not in any workspace, so --workspace %s (%s) does not match; rerun without --workspace\n", command, agentName, raw, requested)
 		return true
 	}
-	fmt.Fprintf(stderr, "%s: agent %q is in workspace %s, not %s from --workspace %s; rerun without --workspace or pass the agent's workspace\n", command, agentName, agentWorkspace, requested, raw)
+	safeFprintf(stderr, "%s: agent %q is in workspace %s, not %s from --workspace %s; rerun without --workspace or pass the agent's workspace\n", command, agentName, agentWorkspace, requested, raw)
 	return true
 }
 
@@ -139,24 +139,24 @@ func runAgentGet(args []string, stdout, stderr io.Writer, client *http.Client, s
 		writeJSONPayload(stdout, payload)
 		return 0
 	}
-	fmt.Fprintf(stdout, "ID:          %s\nName:        %s\n", agent.ID, agent.Name)
+	safeFprintf(stdout, "ID:          %s\nName:        %s\n", agent.ID, agent.Name)
 	if agent.Description != "" {
-		fmt.Fprintf(stdout, "Description: %s\n", agent.Description)
+		safeFprintf(stdout, "Description: %s\n", agent.Description)
 	}
 	if agent.WorkspaceID != nil && *agent.WorkspaceID != "" {
-		fmt.Fprintf(stdout, "Workspace:   %s\n", *agent.WorkspaceID)
+		safeFprintf(stdout, "Workspace:   %s\n", *agent.WorkspaceID)
 	}
 	if agent.Status != "" {
-		fmt.Fprintf(stdout, "Status:      %s\n", agent.Status)
+		safeFprintf(stdout, "Status:      %s\n", agent.Status)
 	}
 	if agent.ConnectionID != "" {
-		fmt.Fprintf(stdout, "Connection:  %s\n", agent.ConnectionID)
+		safeFprintf(stdout, "Connection:  %s\n", agent.ConnectionID)
 	}
 	if agent.ModelProfileID != nil && *agent.ModelProfileID != "" {
-		fmt.Fprintf(stdout, "Model profile: %s\n", *agent.ModelProfileID)
+		safeFprintf(stdout, "Model profile: %s\n", *agent.ModelProfileID)
 	}
 	if agent.ServicePrincipalID != nil && *agent.ServicePrincipalID != "" {
-		fmt.Fprintf(stdout, "Service principal: %s\n", *agent.ServicePrincipalID)
+		safeFprintf(stdout, "Service principal: %s\n", *agent.ServicePrincipalID)
 	}
 	return 0
 }

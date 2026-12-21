@@ -238,7 +238,7 @@ func runOrgSettingsGet(args []string, stdout, stderr io.Writer, client *http.Cli
 	if *jsonOutput {
 		return writeIndentedJSON(stdout, stderr, command, payload)
 	}
-	fmt.Fprintf(stdout, "Audit escrow: %s\n", settings.escrow())
+	safeFprintf(stdout, "Audit escrow: %s\n", settings.escrow())
 	return 0
 }
 
@@ -286,6 +286,6 @@ func runOrgSettingsUpdate(args []string, stdout, stderr io.Writer, stdin io.Read
 	if *jsonOutput {
 		return writeIndentedJSON(stdout, stderr, command, payload)
 	}
-	fmt.Fprintf(stdout, "Audit escrow is %s %s for organization %s.\n", state, settings.escrow(), org.label())
+	safeFprintf(stdout, "Audit escrow is %s %s for organization %s.\n", state, settings.escrow(), org.label())
 	return 0
 }

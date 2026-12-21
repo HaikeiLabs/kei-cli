@@ -73,27 +73,27 @@ func runBotConnections(args []string, stdout, stderr io.Writer, stdin io.Reader,
 		return 1
 	}
 	if bot.Platform != "cli" {
-		fmt.Fprintf(stderr, "%s: %s is a %s bot; this setting is only for cli bots\n", command, label, bot.Platform)
+		safeFprintf(stderr, "%s: %s is a %s bot; this setting is only for cli bots\n", command, label, bot.Platform)
 		return 1
 	}
 	if !enable {
 		if _, err := session.setOwnerConnections(id, false); err != nil {
-			fmt.Fprintf(stderr, "%s: %s: %v\n", command, label, err)
+			safeFprintf(stderr, "%s: %s: %v\n", command, label, err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Turned off. Kei no longer gives the bot %s access to its owner's connected accounts. A running agent can keep using access it already has for about a minute, and a provider token it already holds until that expires.\n", label)
+		safeFprintf(stdout, "Turned off. Kei no longer gives the bot %s access to its owner's connected accounts. A running agent can keep using access it already has for about a minute, and a provider token it already holds until that expires.\n", label)
 		return 0
 	}
 	if bot.OwnerConnections == nil {
-		fmt.Fprintf(stderr, "%s: %s has no credential yet, or this Kei server does not support this setting\n", command, label)
+		safeFprintf(stderr, "%s: %s has no credential yet, or this Kei server does not support this setting\n", command, label)
 		return 1
 	}
 	if bot.OwnerConnections.Enabled {
-		fmt.Fprintf(stdout, "The bot %s can already use its owner's connected accounts.\n", label)
+		safeFprintf(stdout, "The bot %s can already use its owner's connected accounts.\n", label)
 		return 0
 	}
 	if !interactive {
-		fmt.Fprintf(stderr, "%s: this needs your own answer for %s; run it yourself in a terminal\n", command, label)
+		safeFprintf(stderr, "%s: this needs your own answer for %s; run it yourself in a terminal\n", command, label)
 		return 2
 	}
 	if !askOwnerConnections(stdin, stderr, label) {
@@ -101,7 +101,7 @@ func runBotConnections(args []string, stdout, stderr io.Writer, stdin io.Reader,
 		return 1
 	}
 	if status, err := session.setOwnerConnections(id, true); err != nil {
-		fmt.Fprintf(stderr, "%s: %s: %v\n", command, label, err)
+		safeFprintf(stderr, "%s: %s: %v\n", command, label, err)
 		if status == http.StatusForbidden {
 			fmt.Fprintln(stderr, ownerOnlyHint)
 		}
@@ -114,7 +114,7 @@ func runBotConnections(args []string, stdout, stderr io.Writer, stdin io.Reader,
 // askOwnerConnections says what turning it on allows and reads the answer. Only
 // a typed yes and Enter allow it; the end of the input does not.
 func askOwnerConnections(stdin io.Reader, stderr io.Writer, label string) bool {
-	fmt.Fprintf(stderr, `
+	safeFprintf(stderr, `
 This lets the agent on the bot %s use YOUR connected accounts
 (for example your email) in that workspace.
 Only turn this on if you are the only person who uses this agent: everyone who
@@ -130,7 +130,7 @@ Allow this? [y/N] `, label)
 }
 
 func printOwnerConnectionsOn(stdout io.Writer, label string) {
-	fmt.Fprintf(stdout, "The bot %s can now use your connected accounts. To turn it off: %s\n", label, disableConnectionsCommand)
+	safeFprintf(stdout, "The bot %s can now use your connected accounts. To turn it off: %s\n", label, disableConnectionsCommand)
 }
 
 // setOwnerConnections makes the change and checks that the server confirms it.
@@ -177,7 +177,7 @@ func connectOwnerConnections(f *connectFlow) {
 	case bot.OwnerConnections == nil:
 		fmt.Fprintln(f.stderr, "Setup is done. This Kei server does not support letting the agent use your own connected accounts this way.")
 	case bot.OwnerConnections.Enabled:
-		fmt.Fprintf(f.stdout, "The bot %s can already use its owner's connected accounts. To turn it off: %s\n", label, disableConnectionsCommand)
+		safeFprintf(f.stdout, "The bot %s can already use its owner's connected accounts. To turn it off: %s\n", label, disableConnectionsCommand)
 	case f.yes || !f.interactive:
 		fmt.Fprintf(f.stdout, "This agent can't use your own connected accounts. To allow it, run this yourself in a terminal: %s\n", enableConnectionsCommand)
 	case !askOwnerConnections(f.stdin, f.stderr, label):

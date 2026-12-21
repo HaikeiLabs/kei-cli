@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
-	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -145,7 +144,7 @@ func runConnectorsManifestsList(args []string, stdout, stderr io.Writer, client 
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tSTATUS\tTOOLS\tSUBMITTED\tAPPROVED\tHASH")
 	for _, m := range manifests {
-		fmt.Fprintf(table, "%s\t%s\t%d\t%s\t%s\t%s\n", m.ID, m.Status, len(m.Tools), orDash(m.SubmittedAt), orDash(m.ApprovedAt), m.ManifestHash)
+		safeFprintf(table, "%s\t%s\t%d\t%s\t%s\t%s\n", m.ID, m.Status, len(m.Tools), orDash(m.SubmittedAt), orDash(m.ApprovedAt), m.ManifestHash)
 	}
 	_ = table.Flush()
 	return 0
@@ -226,13 +225,13 @@ func printManifestChanges(w io.Writer, candidate toolManifest, all []toolManifes
 		fmt.Fprintln(w, "No manifest is approved yet: every tool above is new.")
 		return
 	}
-	fmt.Fprintf(w, "Changes since the approved manifest %s:\n", approved.ID)
+	safeFprintf(w, "Changes since the approved manifest %s:\n", approved.ID)
 	changes := manifestChanges(approved, candidate)
 	if len(changes) == 0 {
 		fmt.Fprintln(w, "  (none)")
 	}
 	for _, line := range changes {
-		fmt.Fprintf(w, "  %s\n", line)
+		safeFprintf(w, "  %s\n", line)
 	}
 }
 
@@ -277,7 +276,7 @@ func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdi
 		return fail(fmt.Errorf("decode response: %w", err))
 	}
 	if candidate.Status == manifestStatusApproved {
-		fmt.Fprintf(stdout, "Manifest %s is already approved.\n", candidate.ID)
+		safeFprintf(stdout, "Manifest %s is already approved.\n", candidate.ID)
 		return 0
 	}
 	_, all, err := session.toolManifests(connectorID)
@@ -297,7 +296,7 @@ func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdi
 	if err := json.Unmarshal(payload, &approved); err != nil {
 		return fail(fmt.Errorf("decode response: %w", err))
 	}
-	fmt.Fprintf(stdout, "Approved manifest %s (%d tools).\n", approved.ID, len(approved.Tools))
+	safeFprintf(stdout, "Approved manifest %s (%d tools).\n", approved.ID, len(approved.Tools))
 	return 0
 }
 
@@ -369,9 +368,9 @@ func manifestStatusColumn(manifests []toolManifest) string {
 }
 
 func printToolManifest(w io.Writer, m toolManifest) {
-	fmt.Fprintf(w, "Manifest:    %s\nStatus:      %s\nHash:        %s\nSubmitted:   %s\n", m.ID, m.Status, m.ManifestHash, orDash(m.SubmittedAt))
+	safeFprintf(w, "Manifest:    %s\nStatus:      %s\nHash:        %s\nSubmitted:   %s\n", m.ID, m.Status, m.ManifestHash, orDash(m.SubmittedAt))
 	if m.ApprovedAt != "" {
-		fmt.Fprintf(w, "Approved:    %s by %s\n", m.ApprovedAt, orDash(m.ApprovedBy))
+		safeFprintf(w, "Approved:    %s by %s\n", m.ApprovedAt, orDash(m.ApprovedBy))
 	}
 	fmt.Fprintf(w, "Tools (%d):\n", len(m.Tools))
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -433,16 +432,4 @@ func sameJSON(a, b json.RawMessage) bool {
 	ax, _ := json.Marshal(x)
 	by, _ := json.Marshal(y)
 	return bytes.Equal(ax, by)
-}
-
-// terminalSafe makes upstream text (tool names and descriptions come from
-// the MCP server) safe to print: control characters, including escape
-// sequences' ESC and line breaks, become spaces.
-func terminalSafe(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			return ' '
-		}
-		return r
-	}, s)
 }

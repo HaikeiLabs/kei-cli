@@ -98,9 +98,9 @@ func (sel botSelector) find(command string, session *apiSession, stderr io.Write
 		fmt.Fprintf(stderr, "%s: this machine is not set up with a bot. Give the NAME of one of these:\n", command)
 		session.printBots(stderr, matches, false)
 	case len(matches) == 0:
-		fmt.Fprintf(stderr, "%s: no bot is named %q; see kei bot list --all\n", command, sel.name)
+		safeFprintf(stderr, "%s: no bot is named %q; see kei bot list --all\n", command, sel.name)
 	case len(matches) > 1:
-		fmt.Fprintf(stderr, "%s: more than one bot is named %q. Choose one with --installation ID:\n", command, sel.name)
+		safeFprintf(stderr, "%s: more than one bot is named %q. Choose one with --installation ID:\n", command, sel.name)
 		session.printBots(stderr, matches, true)
 	default:
 		return matches[0].ID, 0, true
@@ -145,12 +145,12 @@ func (s *apiSession) printBots(w io.Writer, bots []botInstallation, withID bool)
 			}
 			workspaces = append(workspaces, id)
 		}
-		row := fmt.Sprintf("  %q\tworkspace %s", bot.DisplayName, strings.Join(workspaces, ", "))
+		row := safeSprintf("  %q\tworkspace %s", bot.DisplayName, strings.Join(workspaces, ", "))
 		if len(workspaces) == 0 {
-			row = fmt.Sprintf("  %q\tno workspace", bot.DisplayName)
+			row = safeSprintf("  %q\tno workspace", bot.DisplayName)
 		}
 		if withID {
-			row += "\t" + bot.ID
+			row += "\t" + terminalSafe(bot.ID)
 		}
 		fmt.Fprintln(tw, row)
 	}

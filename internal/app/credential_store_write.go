@@ -115,7 +115,7 @@ func putWorkspaceCredentialStore(workspace string, req patchCredentialStoreReque
 		return 1
 	}
 	if !jsonOutput {
-		fmt.Fprintf(stdout, "Workspace %s (%s) now uses its own credential store: %s.\n", ws.Name, ws.ID, next)
+		safeFprintf(stdout, "Workspace %s (%s) now uses its own credential store: %s.\n", ws.Name, ws.ID, next)
 		return 0
 	}
 	out := workspaceStoreOutput{WorkspaceID: ws.ID, Workspace: ws.Name}
@@ -148,7 +148,7 @@ func runCredentialStoreDelete(args []string, stdout, stderr io.Writer, stdin io.
 		return 1
 	}
 	noStore := func() int {
-		fmt.Fprintf(stderr, "%s: workspace %s (%s) has no credential store of its own\n", command, ws.Name, ws.ID)
+		safeFprintf(stderr, "%s: workspace %s (%s) has no credential store of its own\n", command, ws.Name, ws.ID)
 		return 1
 	}
 	details := ""
@@ -177,7 +177,7 @@ func runCredentialStoreDelete(args []string, stdout, stderr io.Writer, stdin io.
 	if *jsonOutput {
 		return writeStoreJSON(command, map[string]string{"workspace_id": ws.ID, "workspace": ws.Name, "status": "deleted"}, stdout, stderr)
 	}
-	fmt.Fprintf(stdout, "Deleted the credential store of workspace %s (%s).\n", ws.Name, ws.ID)
+	safeFprintf(stdout, "Deleted the credential store of workspace %s (%s).\n", ws.Name, ws.ID)
 	return 0
 }
 

@@ -179,7 +179,7 @@ func runUsersList(args []string, stdout, stderr io.Writer, client *http.Client, 
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tEMAIL\tDISPLAY NAME\tCREATED")
 	for _, u := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime)
+		safeFprintf(table, "%s\t%s\t%s\t%s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime)
 	}
 	_ = table.Flush()
 	return 0
@@ -218,7 +218,7 @@ func runUsersGet(args []string, stdout, stderr io.Writer, client *http.Client, s
 		fmt.Fprintf(stderr, "users get: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "ID:        %s\nEmail:     %s\nDisplay:   %s\nCreated:   %s\nUpdated:   %s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime, u.UpdateTime)
+	safeFprintf(stdout, "ID:        %s\nEmail:     %s\nDisplay:   %s\nCreated:   %s\nUpdated:   %s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime, u.UpdateTime)
 	return 0
 }
 
@@ -260,7 +260,7 @@ func runUsersCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, cl
 		fmt.Fprintf(stderr, "users create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created user %s (%s).\nUser ID: %s\n", u.Email, u.DisplayName, u.userID())
+	safeFprintf(stdout, "Created user %s (%s).\nUser ID: %s\n", u.Email, u.DisplayName, u.userID())
 	return 0
 }
 
@@ -320,7 +320,7 @@ func runUsersUpdate(args []string, stdout, stderr io.Writer, stdin io.Reader, cl
 		fmt.Fprintf(stderr, "users update: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Updated user %s (%s).\n", u.userID(), u.Email)
+	safeFprintf(stdout, "Updated user %s (%s).\n", u.userID(), u.Email)
 	return 0
 }
 
@@ -357,7 +357,7 @@ func runUsersResolve(args []string, stdout, stderr io.Writer, client *http.Clien
 		fmt.Fprintf(stderr, "users resolve: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "User ID: %s\nEmail:     %s\nDisplay:   %s\n", u.userID(), u.Email, u.DisplayName)
+	safeFprintf(stdout, "User ID: %s\nEmail:     %s\nDisplay:   %s\n", u.userID(), u.Email, u.DisplayName)
 	return 0
 }
 
@@ -427,7 +427,7 @@ func runUsersIdentitiesList(args []string, stdout, stderr io.Writer, client *htt
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "PROVIDER\tSUBJECT\tCREATED")
 	for _, i := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\n", i.Provider, i.Subject, i.CreateTime)
+		safeFprintf(table, "%s\t%s\t%s\n", i.Provider, i.Subject, i.CreateTime)
 	}
 	_ = table.Flush()
 	return 0
@@ -499,7 +499,7 @@ func runUsersRemoteIdentitiesList(args []string, stdout, stderr io.Writer, clien
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "SOURCE\tEXTERNAL ID\tDISPLAY NAME\tSTATUS\tCREATED")
 	for _, r := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", r.Source, r.ExternalID, r.DisplayName, r.Status, r.CreateTime)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\n", r.Source, r.ExternalID, r.DisplayName, r.Status, r.CreateTime)
 	}
 	_ = table.Flush()
 	return 0

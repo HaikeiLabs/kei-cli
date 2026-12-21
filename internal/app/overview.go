@@ -154,7 +154,7 @@ func runOverviewCommand(args []string, stdout, stderr io.Writer, client *http.Cl
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, "Gaps:")
 		for _, key := range orderedGapKeys(overview.Gaps) {
-			fmt.Fprintf(stdout, "  %s: %d\n", gapLabel(key), overview.Gaps[key].Count)
+			safeFprintf(stdout, "  %s: %d\n", gapLabel(key), overview.Gaps[key].Count)
 		}
 	}
 	return 0

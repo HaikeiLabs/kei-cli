@@ -125,7 +125,7 @@ func runInvitationsList(args []string, stdout, stderr io.Writer, client *http.Cl
 		if inv.WorkspaceID != nil {
 			workspace = *inv.WorkspaceID
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", inv.ID, inv.Email, inv.Role, workspace, inv.Status, inv.CreatedAt, inv.ExpiresAt)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", inv.ID, inv.Email, inv.Role, workspace, inv.Status, inv.CreatedAt, inv.ExpiresAt)
 	}
 	_ = table.Flush()
 	return 0
@@ -186,7 +186,7 @@ func runInvitationsRevoke(args []string, stdout, stderr io.Writer, stdin io.Read
 		sayf("%d pending invitations match %q; rerun with the invitation ID", len(matches), pos[0])
 		for _, i := range matches {
 			row := invitations[i]
-			fmt.Fprintf(stderr, "  id %s  email %s  role %s  status %s  expires %s\n", row.ID, row.Email, row.Role, row.Status, row.ExpiresAt)
+			safeFprintf(stderr, "  id %s  email %s  role %s  status %s  expires %s\n", row.ID, row.Email, row.Role, row.Status, row.ExpiresAt)
 		}
 		return 1
 	}
@@ -218,7 +218,7 @@ func runInvitationsRevoke(args []string, stdout, stderr io.Writer, stdin io.Read
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "Revoked the pending invitation for %s.\n", inv.Email)
+	safeFprintf(stdout, "Revoked the pending invitation for %s.\n", inv.Email)
 	return 0
 }
 

@@ -85,7 +85,7 @@ func runServicePrincipalGroupMembersList(session *apiSession, groupID, workspace
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "SERVICE PRINCIPAL ID\tNAME\tASSIGNED AT")
 	for _, member := range members {
-		fmt.Fprintf(tw, "%s\t%s\t%s\n", member.ServicePrincipalID, member.Name, member.AssignedAt)
+		safeFprintf(tw, "%s\t%s\t%s\n", member.ServicePrincipalID, member.Name, member.AssignedAt)
 	}
 	_ = tw.Flush()
 	return 0
@@ -165,7 +165,7 @@ func runServicePrincipalBind(args []string, stdout, stderr io.Writer, stdin io.R
 		fmt.Fprintln(stderr, "service-principals bind: decode response: missing binding id")
 		return 1
 	}
-	fmt.Fprintf(stdout, "Bound service principal %s.\nBinding ID: %s\n", pos[0], binding.ID)
+	safeFprintf(stdout, "Bound service principal %s.\nBinding ID: %s\n", pos[0], binding.ID)
 	return 0
 }
 
@@ -318,7 +318,7 @@ func runServicePrincipalBindingsCommand(args []string, stdout, stderr io.Writer,
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "BINDING ID\tSERVICE PRINCIPAL ID\tINSTALLATION ID\tAGENT ID")
 	for _, b := range bindings {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", b.ID, b.ServicePrincipalID, b.InstallationID, b.AgentID)
+		safeFprintf(tw, "%s\t%s\t%s\t%s\n", b.ID, b.ServicePrincipalID, b.InstallationID, b.AgentID)
 	}
 	_ = tw.Flush()
 	return 0

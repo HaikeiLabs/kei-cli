@@ -125,7 +125,7 @@ var connectPollMaxDuration = 10 * time.Minute
 // keeps the URL visible with the reason instead of failing silently.
 func presentConsentURL(stdout io.Writer, authURL string, noBrowser bool) {
 	fmt.Fprintln(stdout, "Open this URL in your browser to continue:")
-	fmt.Fprintln(stdout, authURL)
+	safeFprintln(stdout, authURL)
 	if noBrowser {
 		return
 	}
@@ -474,7 +474,7 @@ func runConnectorsList(args []string, stdout, stderr io.Writer, client *http.Cli
 		if label == "" {
 			label = c.Name
 		}
-		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", c.ID, label, orDash(c.Slug), orDash(c.Kind), c.Provider, connectorState(c.Status), orDash(c.AccountModel), orDash(c.MCPURL))
+		row := safeSprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", c.ID, label, orDash(c.Slug), orDash(c.Kind), c.Provider, connectorState(c.Status), orDash(c.AccountModel), orDash(c.MCPURL))
 		if *withManifests {
 			status := "-"
 			if c.Kind == connectorKindMCP {
@@ -528,39 +528,39 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 	if c.AccountModel != "" {
 		credential += " (" + c.AccountModel + ")"
 	}
-	fmt.Fprintf(stdout, "ID:          %s\nName:        %s\n", c.ID, c.Name)
+	safeFprintf(stdout, "ID:          %s\nName:        %s\n", c.ID, c.Name)
 	if c.DisplayName != "" {
-		fmt.Fprintf(stdout, "Label:       %s\n", c.DisplayName)
+		safeFprintf(stdout, "Label:       %s\n", c.DisplayName)
 	}
 	if c.Slug != "" {
-		fmt.Fprintf(stdout, "Slug:        %s\n", c.Slug)
+		safeFprintf(stdout, "Slug:        %s\n", c.Slug)
 	}
 	if c.Kind != "" {
-		fmt.Fprintf(stdout, "Kind:        %s\n", c.Kind)
+		safeFprintf(stdout, "Kind:        %s\n", c.Kind)
 	}
-	fmt.Fprintf(stdout, "Provider:    %s\nState:       %s (%s)\nCredential:  %s\n", c.Provider, connectorState(c.Status), c.Status, credential)
+	safeFprintf(stdout, "Provider:    %s\nState:       %s (%s)\nCredential:  %s\n", c.Provider, connectorState(c.Status), c.Status, credential)
 	if c.MCPURL != "" {
-		fmt.Fprintf(stdout, "MCP URL:     %s\n", c.MCPURL)
+		safeFprintf(stdout, "MCP URL:     %s\n", c.MCPURL)
 	}
 	if c.ExpectedIssuer != "" {
-		fmt.Fprintf(stdout, "Issuer:      %s\n", c.ExpectedIssuer)
+		safeFprintf(stdout, "Issuer:      %s\n", c.ExpectedIssuer)
 	}
 	if c.Kind == connectorKindMCP {
 		status := "unavailable"
 		if _, manifests, err := session.toolManifests(c.ID); err == nil {
 			status = manifestStatus(manifests)
 		}
-		fmt.Fprintf(stdout, "Manifest:    %s\n", status)
+		safeFprintf(stdout, "Manifest:    %s\n", status)
 	}
 	if len(c.Capabilities) > 0 {
 		names := make([]string, len(c.Capabilities))
 		for i, capability := range c.Capabilities {
 			names[i] = capability.Name
 		}
-		fmt.Fprintf(stdout, "Capabilities: %s\n", strings.Join(names, ", "))
+		safeFprintf(stdout, "Capabilities: %s\n", strings.Join(names, ", "))
 	}
 	if c.CredentialSource == string(contract.CredentialSourceOpaqueRef) && c.CredentialRef != "" {
-		fmt.Fprintf(stdout, "Secret ref:  %s\n", c.CredentialRef)
+		safeFprintf(stdout, "Secret ref:  %s\n", c.CredentialRef)
 	}
 	if c.HTTPAPI != nil {
 		printHTTPAPI(stdout, c.HTTPAPI)
@@ -572,13 +572,13 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 			}
 			if json.Unmarshal(secrets, &list) == nil {
 				for _, secret := range list.Secrets {
-					fmt.Fprintf(stdout, "Secret:      %s\n", describeSecretStatus(secret))
+					safeFprintf(stdout, "Secret:      %s\n", describeSecretStatus(secret))
 				}
 				// Like the console, a catalog provider's secret field shows
 				// even before its first delivery (HAI-493).
 				if field, ok := catalogSecretFieldForGet(session, contract.Provider(c.Provider)); ok &&
 					!slices.ContainsFunc(list.Secrets, func(s secretStatus) bool { return s.Field == field.Name }) {
-					fmt.Fprintf(stdout, "Secret:      %s\n", describeSecretStatus(secretStatus{Field: field.Name}))
+					safeFprintf(stdout, "Secret:      %s\n", describeSecretStatus(secretStatus{Field: field.Name}))
 				}
 			}
 		}
@@ -591,7 +591,7 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			fmt.Fprintf(stdout, "  %s: %v\n", key, c.Config[key])
+			safeFprintf(stdout, "  %s: %v\n", key, c.Config[key])
 		}
 	}
 	return 0
@@ -666,7 +666,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	if startResult.AuthURL == "" && startResult.Status == "connected" {
 		fmt.Fprintf(stdout, "Connector %s already has the required OAuth scopes", id)
 		if startResult.Scope != "" {
-			fmt.Fprintf(stdout, ": %s", startResult.Scope)
+			safeFprintf(stdout, ": %s", startResult.Scope)
 		}
 		fmt.Fprintln(stdout, ".")
 		return 0
@@ -731,7 +731,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			if pollResult.AccountEmail != "" {
 				parts = append(parts, fmt.Sprintf("Account: %s", pollResult.AccountEmail))
 			}
-			fmt.Fprintln(stdout, strings.Join(parts, " | "))
+			safeFprintln(stdout, strings.Join(parts, " | "))
 			return 0
 		}
 
@@ -747,7 +747,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			lastStatus = pollResult.Status
 		} else if pollResult.Status != lastStatus {
 			lastStatus = pollResult.Status
-			_, _ = fmt.Fprintf(stderr, "Status: %s\n", pollResult.Status)
+			_, _ = safeFprintf(stderr, "Status: %s\n", pollResult.Status)
 		}
 		if !connectWait(ctx, connectPollInterval) {
 			// Interrupted between polls: same wording and second-signal
@@ -827,7 +827,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		if err != nil {
 			return fail(fmt.Errorf("set secret %q: %w", field.Name, err))
 		}
-		fmt.Fprintf(stdout, "Secret %q sealed and queued for delivery (generation %d).\n", field.Name, status.Generation)
+		safeFprintf(stdout, "Secret %q sealed and queued for delivery (generation %d).\n", field.Name, status.Generation)
 		if current.Status == string(contract.StatusPending) {
 			fmt.Fprintf(stdout, "Connector %s becomes connected when the runtime stores the secret.\n", id)
 			return 0
@@ -850,7 +850,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		presentConsentURL(stdout, result.AuthURL, *noBrowser)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Connector %s is %s (%s).\n", id, connectorState(result.Status), result.Status)
+	safeFprintf(stdout, "Connector %s is %s (%s).\n", id, connectorState(result.Status), result.Status)
 	return 0
 }
 
@@ -954,7 +954,7 @@ func runConnectorsTest(args []string, stdout, stderr io.Writer, client *http.Cli
 	case result.DecidedBy != "":
 		reason = "decided by policy " + result.DecidedBy
 	}
-	fmt.Fprintf(stdout, "Capability: %s\nDecision: %s\nReason: %s\n", target.Capabilities[0].Name, result.Decision, reason)
+	safeFprintf(stdout, "Capability: %s\nDecision: %s\nReason: %s\n", target.Capabilities[0].Name, result.Decision, reason)
 	return 0
 }
 

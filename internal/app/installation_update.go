@@ -110,7 +110,7 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 	default:
 		fmt.Fprintf(stderr, "bot update returned %d", status)
 		if len(response) > 0 {
-			fmt.Fprintf(stderr, ": %s", strings.TrimSpace(string(response)))
+			fmt.Fprintf(stderr, ": %s", terminalSafe(strings.TrimSpace(string(response))))
 		}
 		fmt.Fprintln(stderr)
 	}

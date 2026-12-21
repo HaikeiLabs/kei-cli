@@ -6,6 +6,11 @@ import (
 )
 
 func apiErrorMessage(payload []byte) string {
+	return terminalSafe(rawAPIErrorMessage(payload))
+}
+
+// rawAPIErrorMessage extracts the message of an error body as the server sent it.
+func rawAPIErrorMessage(payload []byte) string {
 	var wrapped struct {
 		Error struct {
 			Code    int    `json:"code"`
