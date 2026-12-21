@@ -339,10 +339,17 @@ func TestConnectorsGetShowsInstanceIDStateConfigAndSecretStatus(t *testing.T) {
 	}
 }
 
-func TestConnectorsGetRequiresUUID(t *testing.T) {
-	fake, server, store := newFakeConsole(t, failOnRequest(t))
+// TestConnectorsGetUnknownName: a name that matches no connector in the
+// workspace stops after the list, with no member request.
+func TestConnectorsGetUnknownName(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		if r.Method != http.MethodGet || r.Path != "/api/v1/data-connectors" {
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+		}
+		_, _ = w.Write([]byte(`[]`))
+	})
 	code, _, stderr := runConnectors(t, server, store, "", "get", "not-a-uuid", "--workspace", "Main")
-	if code != 2 || !strings.Contains(stderr, "UUID") || fake.count() != 0 {
+	if code != 1 || !strings.Contains(stderr, `connector "not-a-uuid" not found`) || fake.count() != 1 {
 		t.Fatalf("exit = %d stderr=%q requests=%d", code, stderr, fake.count())
 	}
 }

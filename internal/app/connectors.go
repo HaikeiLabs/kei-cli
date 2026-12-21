@@ -197,10 +197,12 @@ var connectorsGroup = commandGroup{
 		{name: "create", summary: "Create a data connector"},
 		{name: "test", summary: "Test a connector"},
 		{name: "list", summary: "List connectors"},
-		{name: "get", summary: "Get a connector by ID"},
+		{name: "get", summary: "Get a connector by name or ID"},
 		{name: "update", summary: "Update declared connector capabilities"},
 		{name: "connect", summary: "Connect a connector (OAuth)"},
 		{name: "reconnect", summary: "Reconnect a connector"},
+		{name: "enable", summary: "Enable a suspended connector"},
+		{name: "disable", summary: "Disable (suspend) a connector"},
 		{name: "delete", summary: "Delete a connector"},
 		{name: "manifests", summary: "Manage connector tool manifests"},
 		{name: "templates", summary: "List connector templates"},
@@ -209,11 +211,11 @@ var connectorsGroup = commandGroup{
 }
 
 // usageConnectors is the kei help entry for kei connectors.
-var usageConnectors = registerUsage(usageAreaConnectors, 10, "kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list|get|connect|reconnect|delete --workspace WORKSPACE | update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "manage workspace connectors")
+var usageConnectors = registerUsage(usageAreaConnectors, 10, "kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list --workspace WORKSPACE | get|connect|reconnect|enable|disable|delete CONNECTOR --workspace WORKSPACE | update CONNECTOR --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "manage workspace connectors")
 
 // usageConnectorsConnect is the kei help entry for the per-user OAuth
 // connector connect flow.
-var usageConnectorsConnect = registerUsage(usageAreaConnectors, 20, "kei connectors connect CONNECTOR_ID --workspace WORKSPACE [--no-browser]", "connect a per-user OAuth connector")
+var usageConnectorsConnect = registerUsage(usageAreaConnectors, 20, "kei connectors connect CONNECTOR --workspace WORKSPACE [--no-browser]", "connect a per-user OAuth connector")
 
 func runConnectorsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := connectorsGroup.dispatch(args, stdout, stderr)
@@ -235,6 +237,10 @@ func runConnectorsCommand(args []string, stdout, stderr io.Writer, stdin io.Read
 		return runConnectorsConnect(rest, stdout, stderr, client, store)
 	case "reconnect":
 		return runConnectorsReconnect(rest, stdout, stderr, stdin, client, store)
+	case "enable":
+		return runConnectorsSetStatus(connectorEnable, rest, stdout, stderr, stdin, client, store)
+	case "disable":
+		return runConnectorsSetStatus(connectorDisable, rest, stdout, stderr, stdin, client, store)
 	case "delete":
 		return runConnectorsDelete(rest, stdout, stderr, client, store)
 	case "manifests", "tools":
@@ -288,16 +294,25 @@ func requireConnectorWorkspace(command, workspace string, stderr io.Writer) (wor
 	return sel, true
 }
 
-func requireConnectorID(command, id string, stderr io.Writer) bool {
-	if id == "" {
-		fmt.Fprintf(stderr, "connectors %s requires a connector ID\n", command)
-		return false
-	}
-	if _, err := uuid.Parse(id); err != nil {
-		fmt.Fprintln(stderr, "connector ID must be a UUID")
+// requireConnectorArg checks that a connector name or ID was given. A name is
+// resolved within the workspace once the session is open (resolveConnectorArg).
+func requireConnectorArg(command, arg string, stderr io.Writer) bool {
+	if arg == "" {
+		fmt.Fprintf(stderr, "connectors %s requires a connector name or ID\n", command)
 		return false
 	}
 	return true
+}
+
+// resolveConnectorArg turns a connector name or ID into the connector's ID,
+// printing a terminal-safe error when it cannot.
+func resolveConnectorArg(command string, s *connectorSession, arg string, stderr io.Writer) (string, bool) {
+	id, err := resolveConnectorID(s, arg)
+	if err != nil {
+		fmt.Fprintf(stderr, "connectors %s: %s\n", command, terminalSafe(err.Error()))
+		return "", false
+	}
+	return id, true
 }
 
 // connectorSession is a logged-in CLI call scoped to one workspace.
@@ -485,11 +500,14 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("get", *workspace, stderr)
-	if !ok || !requireConnectorID("get", id, stderr) {
+	if !ok || !requireConnectorArg("get", id, stderr) {
 		return 2
 	}
 	session, ok := openConnectorSession("get", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("get", session, id, stderr); !ok {
 		return 1
 	}
 	payload, err := session.do(http.MethodGet, "/"+url.PathEscape(id), nil)
@@ -588,7 +606,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("connect", *workspace, stderr)
-	if !ok || !requireConnectorID("connect", id, stderr) {
+	if !ok || !requireConnectorArg("connect", id, stderr) {
 		return 2
 	}
 	workspaceSet := false
@@ -599,6 +617,9 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	})
 	session, ok := openConnectorSession("connect", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("connect", session, id, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {
@@ -747,7 +768,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("reconnect", *workspace, stderr)
-	if !ok || !requireConnectorID("reconnect", id, stderr) {
+	if !ok || !requireConnectorArg("reconnect", id, stderr) {
 		return 2
 	}
 	if *keepSecret && *secretFile != "" {
@@ -756,6 +777,9 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 	}
 	session, ok := openConnectorSession("reconnect", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("reconnect", session, id, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {
@@ -839,7 +863,7 @@ func runConnectorsDelete(args []string, stdout, stderr io.Writer, client *http.C
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("delete", *workspace, stderr)
-	if !ok || !requireConnectorID("delete", id, stderr) {
+	if !ok || !requireConnectorArg("delete", id, stderr) {
 		return 2
 	}
 	if !*yes {
@@ -848,6 +872,9 @@ func runConnectorsDelete(args []string, stdout, stderr io.Writer, client *http.C
 	}
 	session, ok := openConnectorSession("delete", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("delete", session, id, stderr); !ok {
 		return 1
 	}
 	if _, err := session.do(http.MethodDelete, "/"+url.PathEscape(id), nil); err != nil {
@@ -877,9 +904,8 @@ func runConnectorsTest(args []string, stdout, stderr io.Writer, client *http.Cli
 	if !ok {
 		return 1
 	}
-	resolved, err := resolveConnectorID(session, id)
-	if err != nil {
-		fmt.Fprintf(stderr, "connectors test: %v\n", err)
+	resolved, ok := resolveConnectorArg("test", session, id, stderr)
+	if !ok {
 		return 1
 	}
 	connectorBody, err := session.do(http.MethodGet, "/"+url.PathEscape(resolved), nil)
@@ -1119,6 +1145,11 @@ func workspaceNameByID(ctx context.Context, client *http.Client, baseURL, token,
 	return workspaceID
 }
 
+// resolveConnectorID resolves a connector name or ID within the session's
+// workspace. A UUID passes through unchanged. Otherwise the workspace's
+// connectors are listed and the argument must match exactly one connector's
+// name, display name or slug; a name several connectors share is an error
+// that lists their IDs, so the caller can pick one.
 func resolveConnectorID(s *connectorSession, name string) (string, error) {
 	if _, err := uuid.Parse(name); err == nil {
 		return name, nil
@@ -1129,14 +1160,24 @@ func resolveConnectorID(s *connectorSession, name string) (string, error) {
 	}
 	var list []connector
 	if err := json.Unmarshal(body, &list); err != nil {
-		return "", err
+		return "", fmt.Errorf("decode connectors: %w", err)
 	}
+	var matches []string
 	for _, item := range list {
-		if item.Name == name {
-			return item.ID, nil
+		if item.Name == name || item.DisplayName == name || item.Slug == name {
+			if !slices.Contains(matches, item.ID) {
+				matches = append(matches, item.ID)
+			}
 		}
 	}
-	return "", fmt.Errorf("connector %q not found", name)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("connector %q not found in this workspace", name)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("%d connectors are named %q in this workspace; use an ID: %s", len(matches), name, strings.Join(matches, ", "))
+	}
 }
 
 func userPrincipalFromCLIToken(token string) (string, error) {

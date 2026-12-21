@@ -550,12 +550,12 @@ CLI offers the providers Kei has built connectors for: `gmail`,
 # OAuth: pick the account model (per_user is the default).
 kei connectors create --workspace Main --provider gmail --name team-mail
 kei connectors create --workspace Main --provider google_drive --name shared-drive --account-model shared
-kei connectors reconnect CONNECTOR_ID --workspace Main   # opens the consent page for a shared account
+kei connectors reconnect CONNECTOR --workspace Main   # opens the consent page for a shared account
 
 # Shared secret: non-secret fields with --set; the secret is read without echo.
 kei connectors create --workspace Main --provider tito --name events --set account_slug=acme
 <secret-manager read> | kei connectors create --workspace Main --provider tito --name events --set account_slug=acme
-kei connectors reconnect CONNECTOR_ID --workspace Main   # replaces the secret (a new generation)
+kei connectors reconnect CONNECTOR --workspace Main   # replaces the secret (a new generation)
 
 # Skills repository (skills_repo): the workspace's agent skill source on GitHub.
 # ref defaults to main and subdirectory to skills/ ("/" is the repository root).
@@ -589,11 +589,11 @@ kei connectors create --workspace Main --provider mssql --name finance-db --secr
 # :setSecret. The value is never a flag. Use --secret-file for a multi-line
 # value such as Snowflake's key_pair JSON. --keep-secret reactivates without
 # replacing the secret.
-kei connectors reconnect CONNECTOR_ID --workspace Main                         # no-echo prompt
-<secret-manager read> | kei connectors reconnect CONNECTOR_ID --workspace Main  # stdin
-kei connectors reconnect CONNECTOR_ID --workspace Main --secret-file ./snowflake-key-pair.json
+kei connectors reconnect CONNECTOR --workspace Main                         # no-echo prompt
+<secret-manager read> | kei connectors reconnect CONNECTOR --workspace Main  # stdin
+kei connectors reconnect CONNECTOR --workspace Main --secret-file ./snowflake-key-pair.json
 # Secret delivery status, the same as the console's "Secret delivery":
-kei connectors get CONNECTOR_ID --workspace Main
+kei connectors get CONNECTOR --workspace Main
 #   Secret:      dsn set (generation 3, delivered 2026-11-11T15:00:00Z)
 #   Secret:      dsn pending delivery (generation 2)
 #   Secret:      dsn not set
@@ -619,16 +619,27 @@ kei connectors list --workspace Main --manifests   # adds each MCP connector's t
 # An MCP connector's tools come only from its approved tool manifest. The
 # runtime submits each manifest it observes as a candidate; review it here.
 # "tools" is an alias for "manifests".
-kei connectors manifests list CONNECTOR_ID --workspace Main
-kei connectors manifests show CONNECTOR_ID --workspace Main               # newest candidate, with its changes against the approved manifest
-kei connectors manifests show CONNECTOR_ID MANIFEST_ID --workspace Main
-kei connectors manifests approve CONNECTOR_ID MANIFEST_ID --workspace Main   # org admins; shows the changes, then asks (or --yes)
-kei connectors get CONNECTOR_ID --workspace Main   # http_api: base URL, methods, paths, auth header, secret ref; mcp: slug, MCP URL, issuer
-kei connectors update CONNECTOR_ID --workspace Main --add-capabilities github.git.refs.get,github.git.blobs.create --yes
-kei connectors update CONNECTOR_ID --workspace Main --remove-capabilities github.git.refs.create --yes
-kei connectors update CONNECTOR_ID --workspace Main --capabilities github.git.refs.get,github.git.refs.create --yes # replace the full declared set
-kei connectors delete CONNECTOR_ID --workspace Main --yes   # revokes the connector
+kei connectors manifests list CONNECTOR --workspace Main
+kei connectors manifests show CONNECTOR --workspace Main               # newest candidate, with its changes against the approved manifest
+kei connectors manifests show CONNECTOR MANIFEST_ID --workspace Main
+kei connectors manifests approve CONNECTOR MANIFEST_ID --workspace Main   # org admins; shows the changes, then asks (or --yes)
+kei connectors get CONNECTOR --workspace Main   # http_api: base URL, methods, paths, auth header, secret ref; mcp: slug, MCP URL, issuer
+kei connectors update CONNECTOR --workspace Main --add-capabilities github.git.refs.get,github.git.blobs.create --yes
+kei connectors update CONNECTOR --workspace Main --remove-capabilities github.git.refs.create --yes
+kei connectors update CONNECTOR --workspace Main --capabilities github.git.refs.get,github.git.refs.create --yes # replace the full declared set
+kei connectors disable CONNECTOR --workspace Main --yes  # suspends it; every call through it is denied (org admins)
+kei connectors enable CONNECTOR --workspace Main         # sets it active again (org admins)
+kei connectors delete CONNECTOR --workspace Main --yes   # revokes the connector
 ```
+
+Every command that takes a `CONNECTOR` accepts its ID or its name (name,
+display name or slug) within `--workspace`. When several connectors share
+the name, the command stops and lists their IDs; pass one of them instead.
+
+`connectors enable` and `connectors disable` change only the connector's
+status through `PATCH /api/v1/data-connectors/{id}?update_mask=status`
+(`active` or `suspended`). The catalog allows this for organization owners
+and admins only. `disable` asks first unless `--yes` is given.
 
 `connectors update` changes only the connector's declared capabilities through
 `PATCH /api/v1/data-connectors/{id}?update_mask=capabilities`. Use

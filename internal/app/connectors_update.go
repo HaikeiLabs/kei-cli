@@ -29,10 +29,10 @@ type connectorCapabilitiesResult struct {
 }
 
 // usageConnectorsUpdate is the kei help entry for kei connectors update.
-var usageConnectorsUpdate = registerUsage(usageAreaConnectors, 30, "kei connectors update CONNECTOR_ID --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "change declared operations, not policy grants")
+var usageConnectorsUpdate = registerUsage(usageAreaConnectors, 30, "kei connectors update CONNECTOR --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "change declared operations, not policy grants")
 
 func runConnectorsUpdate(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("connectors", "update", "Update declared connector capabilities", stdout, stderr).WithArgs("CONNECTOR_ID")
+	lc := newCommandFlags("connectors", "update", "Update declared connector capabilities", stdout, stderr).WithArgs("CONNECTOR")
 	workspace := workspaceFlag(lc.fs)
 	replace := lc.fs.String("capabilities", "", "replace all declared capabilities (comma-separated names)")
 	add := lc.fs.String("add-capabilities", "", "add declared capabilities (comma-separated names)")
@@ -45,7 +45,7 @@ func runConnectorsUpdate(args []string, stdout, stderr io.Writer, client *http.C
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("update", *workspace, stderr)
-	if !ok || !requireConnectorID("update", id, stderr) {
+	if !ok || !requireConnectorArg("update", id, stderr) {
 		return 2
 	}
 	if *replace != "" && (*add != "" || *remove != "") {
@@ -85,6 +85,9 @@ func runConnectorsUpdate(args []string, stdout, stderr io.Writer, client *http.C
 
 	session, ok := openConnectorSession("update", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("update", session, id, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {

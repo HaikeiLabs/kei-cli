@@ -179,13 +179,12 @@ func TestConnectorsManifestsStripControlCharacters(t *testing.T) {
 	}
 }
 
-// TestConnectorsManifestsArgs: a connector UUID is required and a manifest
-// id must be a UUID, checked before any request.
+// TestConnectorsManifestsArgs: a connector name or ID is required and a
+// manifest id must be a UUID, checked before any request.
 func TestConnectorsManifestsArgs(t *testing.T) {
 	for _, args := range [][]string{
 		{"manifests"},
 		{"manifests", "list"},
-		{"manifests", "list", "not-a-uuid"},
 		{"manifests", "show", testConnectorID, "not-a-uuid"},
 		{"manifests", "frobnicate", testConnectorID},
 	} {
