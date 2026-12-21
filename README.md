@@ -751,6 +751,20 @@ kei access grant get GRANT_ID --workspace Main
 kei access grant revoke GRANT_ID --workspace Main --yes
 ```
 
+Decide the requests people file for such access. Approving one creates the
+access grant. Both decisions name who gets access to what, in which workspace
+and until when, and ask first; pass `--yes` in scripts. Text that people wrote
+is shown in quotes, and a long reason is shortened (`get` shows all of it). `--ttl` ends the access
+earlier than requested, never later. Listing and deciding need an organization
+admin.
+
+```sh
+kei access request list --workspace Main
+kei access request get REQUEST_ID --workspace Main
+kei access request approve REQUEST_ID --workspace Main --ttl 2h
+kei access request deny REQUEST_ID --workspace Main --reason 'use the staging connector'
+```
+
 ## Manage invitations
 
 List the organization's invitations. Every row shows the invitation ID, the
