@@ -51,7 +51,8 @@ var usageAreaTitles = []string{
 
 // usageAreaNotes prints an optional note under an area's entries.
 var usageAreaNotes = map[string]string{
-	usageAreaAudit: "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md",
+	usageAreaRuntimes: agentFlowHelp,
+	usageAreaAudit:    "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md",
 }
 
 // usageRegistry holds every registered entry. registerUsage appends during
