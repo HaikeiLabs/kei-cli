@@ -175,13 +175,15 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 	case "model-profiles":
 		return runModelProfilesCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "credential-store":
-		return runCredentialStoreCommand(args, stdout, stderr, newClient(30*time.Second), &tokenStore{stderr: stderr})
+		return runCredentialStoreCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "directory-sync":
 		return runDirectorySyncCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "diagnostics":
 		return runDiagnosticsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "overview":
 		return runOverviewCommand(args, stdout, stderr, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "org":
+		return runOrgCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "workspaces":
 		return runWorkspaceCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "users":
@@ -192,6 +194,8 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runAgentsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "invitations":
 		return runInvitationsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "chat-access-requests":
+		return runChatAccessRequestsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "groups":
 		return runGroupsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "connectors":
@@ -271,6 +275,7 @@ var botGroup = commandGroup{
 		{name: "init", summary: "Initialize a new bot"},
 		{name: "agents", summary: "Manage bot agents"},
 		{name: "status", summary: "Show bot status"},
+		{name: "logs", summary: "Show what Kei recorded for a bot"},
 		{name: "update", summary: "Update bot fields"},
 		{name: "delete", summary: "Delete a bot"},
 		{name: "revoke", summary: "Revoke a runtime installation"},
@@ -295,6 +300,8 @@ func runBotCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, cli
 		return runBotAgentsCommand(rest, stdout, stderr, client, store)
 	case "status":
 		return runBotStatusCommand(rest, stdout, stderr, client, store)
+	case "logs":
+		return runBotLogsCommand(rest, stdout, stderr, client, store)
 	case "update":
 		return runBotUpdateCommand(rest, stdout, stderr, client, store)
 	case "delete":
@@ -317,6 +324,7 @@ var accessGroup = commandGroup{
 	name: "access",
 	commands: []groupCommand{
 		{name: "grant", summary: "Manage time-bound access grants"},
+		{name: "request", summary: "Decide requests for time-bound access"},
 	},
 }
 
@@ -328,6 +336,8 @@ func runAccessCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 	switch sub {
 	case "grant":
 		return runAccessGrantCommand(rest, stdout, stderr, stdin, client, store)
+	case "request":
+		return runAccessRequestCommand(rest, stdout, stderr, stdin, client, store)
 	default:
 		panic("unexpected subcommand: " + sub)
 	}

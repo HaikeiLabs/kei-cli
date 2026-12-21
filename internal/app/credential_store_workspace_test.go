@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -37,27 +36,15 @@ func TestCredentialStoreGetWorkspaceNotFound(t *testing.T) {
 	}
 }
 
-// Workspace credential stores are read-only from this CLI surface. Model
-// profiles remain the only path for writing model secret values.
-func TestCredentialStoreWorkspaceWritesRefused(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		run  func([]string, io.Writer, io.Writer, *http.Client, credentialStore) int
-		args []string
-	}{
-		{name: "put", run: runCredentialStorePut, args: []string{"--workspace", testWorkspaceID, "--secret-backend", "aws-secrets-manager"}},
-		{name: "update", run: runCredentialStoreUpdate, args: []string{"--workspace", testWorkspaceID, "--status", "disabled"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			hit := false
-			_, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) { hit = true })
-			var stdout, stderr bytes.Buffer
-			if code := tc.run(tc.args, &stdout, &stderr, http.DefaultClient, store); code != 2 {
-				t.Fatalf("exit = %d, want 2, stderr=%s", code, stderr.String())
-			}
-			if hit || !strings.Contains(stderr.String(), "flag provided but not defined: -workspace") {
-				t.Fatalf("hit=%v stderr=%q", hit, stderr.String())
-			}
-		})
+// The workspace route replaces the whole store, so update, which changes only
+// the fields given, stays on the organization's store.
+func TestCredentialStoreUpdateWorkspaceRefused(t *testing.T) {
+	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {})
+	var stdout, stderr bytes.Buffer
+	if code := runCredentialStoreUpdate([]string{"--workspace", testWorkspaceID, "--status", "disabled"}, &stdout, &stderr, http.DefaultClient, store); code != 2 {
+		t.Fatalf("exit = %d, want 2, stderr=%s", code, stderr.String())
+	}
+	if len(fake.all()) != 0 || !strings.Contains(stderr.String(), "flag provided but not defined: -workspace") {
+		t.Fatalf("requests=%v stderr=%q", fake.all(), stderr.String())
 	}
 }

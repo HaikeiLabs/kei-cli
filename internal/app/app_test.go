@@ -740,6 +740,10 @@ func TestBotAgentsAddUsesCLIOrganizationScopedEndpoint(t *testing.T) {
 	agentID := "22345678-1234-1234-1234-123456789012"
 	store := &memoryCredentialStore{token: testCLIToken}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound) // the workspace check reads first
+			return
+		}
 		wantPath := "/api/v1/organizations/org-1/runtime-installations/" + installationID + "/agents"
 		if r.URL.Path != wantPath || r.Method != http.MethodPost {
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)

@@ -149,7 +149,7 @@ func TestGroupHelpContract(t *testing.T) {
 			helpArgs:    helpForms,
 			unknownArgs: []string{"bogus"},
 			invoke: func(args []string, stdout, stderr io.Writer) int {
-				return runCredentialStoreCommand(args, stdout, stderr, nil, nil)
+				return runCredentialStoreCommand(args, stdout, stderr, nil, nil, nil)
 			},
 		},
 		{

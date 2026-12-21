@@ -308,6 +308,7 @@ remains the API response:
 ```sh
 kei bot status
 kei bot status --installation INSTALLATION_ID
+kei bot logs INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
 kei bot update INSTALLATION_ID --ephemeral
 kei bot update INSTALLATION_ID --ephemeral=false
@@ -318,6 +319,19 @@ kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
 ```
 
+To run a bot as an agent you create, keep this order:
+
+```sh
+kei agents create --name AGENT_NAME --workspace WORKSPACE
+kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
+kei bot credential --installation INSTALLATION_ID --workspace WORKSPACE
+```
+
+For a new bot, use `kei bot init --agent AGENT_ID` in place of the second
+command. Without an agent, `kei bot credential` creates one for the bot. The
+agent must be in the same workspace as the bot: `kei bot agents add` names both
+workspaces when they differ, and changes nothing.
+
 Mark a runtime that runs only during jobs, such as a CI runner, with
 `--ephemeral`. It heartbeats only while a job runs, so the console shows its
 last run instead of a stale heartbeat. `kei bot list` and `kei bot status` show
@@ -325,6 +339,13 @@ the flag. Only org owners and admins can change it.
 
 `kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
 `--installation`. Without either it shows the bot this machine is set up with.
+
+`kei bot logs` shows what Kei recorded for a bot, newest first: runtime starts
+and stops, connection changes, and allow and deny decisions. It takes a name or
+an ID, and without one it uses the bot this machine is set up with. Narrow it
+with `--class lifecycle,connectivity,decision`, `--from` and `--to`; `--limit`
+sets how many entries to show (default 50). Only people with access to the
+bot's workspace can read them. For the machine itself, use `kei doctor`.
 
 ### Let a bot use your own connected accounts
 
@@ -730,6 +751,20 @@ kei access grant get GRANT_ID --workspace Main
 kei access grant revoke GRANT_ID --workspace Main --yes
 ```
 
+Decide the requests people file for such access. Approving one creates the
+access grant. Both decisions name who gets access to what, in which workspace
+and until when, and ask first; pass `--yes` in scripts. Text that people wrote
+is shown in quotes, and a long reason is shortened (`get` shows all of it). `--ttl` ends the access
+earlier than requested, never later. Listing and deciding need an organization
+admin.
+
+```sh
+kei access request list --workspace Main
+kei access request get REQUEST_ID --workspace Main
+kei access request approve REQUEST_ID --workspace Main --ttl 2h
+kei access request deny REQUEST_ID --workspace Main --reason 'use the staging connector'
+```
+
 ## Manage invitations
 
 List the organization's invitations. Every row shows the invitation ID, the
@@ -754,6 +789,30 @@ kei invitations revoke INVITATION_ID --yes
 ```
 
 Creating invitations is not a CLI command; send them from the console.
+
+## Show and change organization settings
+
+`kei org get` shows your organization and its runtime update policy, and
+`kei org update` changes the policy. `--desired-runtime-release` is the oldest
+kei-proxy version that counts as up to date (`none` for no minimum). With
+`--runtime-update-mode report`, admins see which runtimes are older; `notify`
+also shows a notice to people on those runtimes. Neither installs anything. To
+rename the organization, use the console.
+
+`kei org settings` shows or changes audit escrow. With escrow on, Kei may add a
+key that Kei holds to new audit records, so that Kei can decrypt the tool-call
+arguments in them. It is off by default, and turning it on needs at least one
+active key of your own (`kei audit keys create`).
+
+```sh
+kei org get
+kei org update --desired-runtime-release 0.22.0 --runtime-update-mode notify
+kei org settings get
+kei org settings update --audit-escrow off
+```
+
+Both updates say what changes and for whom, and ask first; pass `--yes` in
+scripts. They need an organization owner or admin.
 
 ## Sync your Entra directory
 
@@ -849,6 +908,14 @@ of the names Kei generates: Kei appends `-<id>` to it for each secret, so
 and hyphens, starting with a letter. A secret already in the vault under any
 other name is not found.
 
+With `--workspace`, `put` writes the workspace's own store and
+`kei credential-store delete --workspace W` removes it, after which the
+workspace uses the organization's store again. Both say what changes and ask
+first; pass `--yes` in scripts. Secrets are never moved or deleted: those
+stored under the old store stay in its backend. Both refuse the default
+workspace, because its store is the organization's store. A store that still
+holds credentials can't be deleted or pointed at another backend.
+
 An older Kei API without this change (HAI-954) returns 404 or 400 for
 PATCH-create, and one without the route returns 405. `put` then says the
 catalog needs the HAI-954 update.
@@ -879,6 +946,9 @@ kei credential-store get
 # A workspace's own store (an override of the organization's): get --workspace
 # reads it; with no override the workspace uses the organization's store.
 kei credential-store get --workspace e2e
+kei credential-store put --workspace e2e --secret-backend aws-secrets-manager \
+  --backend-config '{"region":"us-east-1","account_id":"123456789012"}' --secret-name-prefix e2e-chat
+kei credential-store delete --workspace e2e
 
 # A keyless profile does not require a credential store or runtime.
 kei model-profiles create --workspace Main --display-name local --endpoint https://llm.internal/v1 \

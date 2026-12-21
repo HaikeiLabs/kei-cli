@@ -318,6 +318,62 @@ func TestGroupsMembersList(t *testing.T) {
 	}
 }
 
+func TestGroupsMembersListOnlyServicePrincipals(t *testing.T) {
+	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/groups":
+			_, _ = w.Write([]byte(`[{"id":"` + testGroupID + `","name":"engineers","users":[]}]`))
+		case strings.HasSuffix(r.URL.Path, "/service-principals"):
+			_, _ = w.Write([]byte(`{"service_principals":[{"service_principal_id":"sp1"},{"service_principal_id":"sp2"}]}`))
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	})
+	var stdout, stderr bytes.Buffer
+	code := runGroupsMembersList([]string{"engineers", "--workspace", "Main"}, &stdout, &stderr, server.Client(), store)
+	if code != 0 {
+		t.Fatalf("exit=%d stderr=%s", code, stderr.String())
+	}
+	want := "No members in group engineers.\n2 service principals; list them with: kei groups members list engineers --service-principals --workspace Main\n"
+	if stdout.String() != want {
+		t.Fatalf("output = %q, want %q", stdout.String(), want)
+	}
+}
+
+func TestGroupsMembersListOptionalLookupFailure(t *testing.T) {
+	for _, workspace := range []string{"", testWorkspaceID} {
+		t.Run(workspace, func(t *testing.T) {
+			server, store := newInvitationsServer(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/groups" {
+					_, _ = fmt.Fprintf(w, `[{"id":%q,"name":"Team One","workspace_id":%q,"users":[]}]`, testGroupID, workspace)
+					return
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			var out, errout bytes.Buffer
+			code := runGroupsMembersList([]string{testGroupID}, &out, &errout, server.Client(), store)
+			if code != 0 || out.String() != "No members in group Team One.\n" {
+				t.Errorf("exit=%d stdout=%q stderr=%q", code, out.String(), errout.String())
+			}
+		})
+	}
+}
+
+func TestGroupsMembersHintQuotesNames(t *testing.T) {
+	server, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/groups" {
+			_, _ = fmt.Fprintf(w, `[{"id":%q,"name":"Team One","users":[]}]`, testGroupID)
+			return
+		}
+		_, _ = w.Write([]byte(`{"service_principals":[{"service_principal_id":"sp"}]}`))
+	})
+	var out, errout bytes.Buffer
+	code := runGroupsMembersList([]string{testGroupID, "--workspace", testWorkspaceID}, &out, &errout, server.Client(), store)
+	if code != 0 || !strings.Contains(out.String(), "list 'Team One' --service-principals") {
+		t.Errorf("exit=%d stdout=%q stderr=%q", code, out.String(), errout.String())
+	}
+}
+
 func TestGroupsMembersListJSON(t *testing.T) {
 	_, store := newUsersGroupsServer(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(testGroupsJSON()))
