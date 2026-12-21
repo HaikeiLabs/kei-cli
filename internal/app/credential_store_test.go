@@ -90,7 +90,7 @@ func TestCredentialStorePutUsesPATCHWithAllowMissing(t *testing.T) {
 				_, _ = w.Write([]byte(testCredentialStoreJSON))
 			})
 			var stdout, stderr bytes.Buffer
-			if code := runCredentialStorePut(credentialStorePutArgs, &stdout, &stderr, http.DefaultClient, store); code != 0 {
+			if code := runCredentialStorePut(credentialStorePutArgs, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 0 {
 				t.Fatalf("put exit = %d, stderr=%s", code, stderr.String())
 			}
 			got := fake.only(t)
@@ -137,7 +137,7 @@ func TestCredentialStorePutOlderCatalog(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			})
 			var stdout, stderr bytes.Buffer
-			if code := runCredentialStorePut(credentialStorePutArgs, &stdout, &stderr, http.DefaultClient, store); code != 1 {
+			if code := runCredentialStorePut(credentialStorePutArgs, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 1 {
 				t.Fatalf("put exit = %d, want 1", code)
 			}
 			if !strings.Contains(stderr.String(), "HAI-954") || !strings.Contains(stderr.String(), "catalog") {
@@ -156,7 +156,7 @@ func TestCredentialStorePutOtherErrorHasNoCatalogHint(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"credentials exist"}`))
 	})
 	var stdout, stderr bytes.Buffer
-	if code := runCredentialStorePut(credentialStorePutArgs, &stdout, &stderr, http.DefaultClient, store); code != 1 {
+	if code := runCredentialStorePut(credentialStorePutArgs, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 1 {
 		t.Fatalf("put exit = %d, want 1", code)
 	}
 	if strings.Contains(stderr.String(), "HAI-954") {
@@ -167,7 +167,7 @@ func TestCredentialStorePutOtherErrorHasNoCatalogHint(t *testing.T) {
 func TestCredentialStorePutRequiresSecretNamePrefix(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	store := &memoryCredentialStore{token: "cli-session-token"}
-	if code := runCredentialStorePut([]string{"--secret-backend", "aws-secrets-manager"}, &stdout, &stderr, http.DefaultClient, store); code != 2 {
+	if code := runCredentialStorePut([]string{"--secret-backend", "aws-secrets-manager"}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 2 {
 		t.Fatalf("put exit = %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "--secret-name-prefix") {
@@ -178,7 +178,7 @@ func TestCredentialStorePutRequiresSecretNamePrefix(t *testing.T) {
 func TestCredentialStoreSecretNamePrefixHelp(t *testing.T) {
 	for _, sub := range []string{"put", "update"} {
 		var stdout, stderr bytes.Buffer
-		_ = runCredentialStoreCommand([]string{sub, "--help"}, &stdout, &stderr, http.DefaultClient, &memoryCredentialStore{})
+		_ = runCredentialStoreCommand([]string{sub, "--help"}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, &memoryCredentialStore{})
 		help := stdout.String() + stderr.String()
 		if !strings.Contains(help, secretNamePrefixHelp) {
 			t.Fatalf("credential-store %s help does not explain --secret-name-prefix: %s", sub, help)
@@ -237,7 +237,7 @@ func TestCredentialStoreUpdateRequiresAField(t *testing.T) {
 func TestCredentialStorePutRequiresBackend(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	store := &memoryCredentialStore{token: "cli-session-token"}
-	if code := runCredentialStorePut([]string{}, &stdout, &stderr, http.DefaultClient, store); code != 2 {
+	if code := runCredentialStorePut([]string{}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 2 {
 		t.Fatalf("put exit = %d, want 2", code)
 	}
 	if !strings.Contains(stderr.String(), "--secret-backend") {
@@ -249,7 +249,7 @@ func TestCredentialStorePutInvalidJSON(t *testing.T) {
 	for _, config := range []string{"not-json", `{"region":1}`} {
 		var stdout, stderr bytes.Buffer
 		store := &memoryCredentialStore{token: "cli-session-token"}
-		if code := runCredentialStorePut([]string{"--secret-backend", "test", "--secret-name-prefix", "my-chat", "--backend-config", config}, &stdout, &stderr, http.DefaultClient, store); code != 2 {
+		if code := runCredentialStorePut([]string{"--secret-backend", "test", "--secret-name-prefix", "my-chat", "--backend-config", config}, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != 2 {
 			t.Fatalf("put %s exit = %d, want 2", config, code)
 		}
 		if !strings.Contains(stderr.String(), "valid JSON") {
@@ -272,7 +272,7 @@ func TestCredentialStoreCommandDispatch(t *testing.T) {
 	store := &memoryCredentialStore{}
 	for _, tt := range tests {
 		var stdout, stderr bytes.Buffer
-		if code := runCredentialStoreCommand(tt.args, &stdout, &stderr, http.DefaultClient, store); code != tt.code {
+		if code := runCredentialStoreCommand(tt.args, &stdout, &stderr, strings.NewReader(""), http.DefaultClient, store); code != tt.code {
 			t.Errorf("credential-store %v exit = %d, want %d", tt.args, code, tt.code)
 		}
 	}

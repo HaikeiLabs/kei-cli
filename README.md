@@ -862,6 +862,14 @@ of the names Kei generates: Kei appends `-<id>` to it for each secret, so
 and hyphens, starting with a letter. A secret already in the vault under any
 other name is not found.
 
+With `--workspace`, `put` writes the workspace's own store and
+`kei credential-store delete --workspace W` removes it, after which the
+workspace uses the organization's store again. Both say what changes and ask
+first; pass `--yes` in scripts. Secrets are never moved or deleted: those
+stored under the old store stay in its backend. Both refuse the default
+workspace, because its store is the organization's store. A store that still
+holds credentials can't be deleted or pointed at another backend.
+
 An older Kei API without this change (HAI-954) returns 404 or 400 for
 PATCH-create, and one without the route returns 405. `put` then says the
 catalog needs the HAI-954 update.
@@ -892,6 +900,9 @@ kei credential-store get
 # A workspace's own store (an override of the organization's): get --workspace
 # reads it; with no override the workspace uses the organization's store.
 kei credential-store get --workspace e2e
+kei credential-store put --workspace e2e --secret-backend aws-secrets-manager \
+  --backend-config '{"region":"us-east-1","account_id":"123456789012"}' --secret-name-prefix e2e-chat
+kei credential-store delete --workspace e2e
 
 # A keyless profile does not require a credential store or runtime.
 kei model-profiles create --workspace Main --display-name local --endpoint https://llm.internal/v1 \
