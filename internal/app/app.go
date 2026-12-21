@@ -194,8 +194,6 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runAgentsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "invitations":
 		return runInvitationsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
-	case "chat-access-requests":
-		return runChatAccessRequestsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "groups":
 		return runGroupsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "connectors":
