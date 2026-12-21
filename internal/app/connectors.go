@@ -1146,13 +1146,13 @@ func workspaceNameByID(ctx context.Context, client *http.Client, baseURL, token,
 }
 
 // resolveConnectorID resolves a connector name or ID within the session's
-// workspace. A UUID passes through unchanged. Otherwise the workspace's
+// workspace. A UUID is returned in canonical form. Otherwise the workspace's
 // connectors are listed and the argument must match exactly one connector's
 // name, display name or slug; a name several connectors share is an error
 // that lists their IDs, so the caller can pick one.
 func resolveConnectorID(s *connectorSession, name string) (string, error) {
-	if _, err := uuid.Parse(name); err == nil {
-		return name, nil
+	if parsed, err := uuid.Parse(name); err == nil {
+		return parsed.String(), nil
 	}
 	body, err := s.do(http.MethodGet, "", nil)
 	if err != nil {
@@ -1165,8 +1165,14 @@ func resolveConnectorID(s *connectorSession, name string) (string, error) {
 	var matches []string
 	for _, item := range list {
 		if item.Name == name || item.DisplayName == name || item.Slug == name {
-			if !slices.Contains(matches, item.ID) {
-				matches = append(matches, item.ID)
+			// The ID is printed and put in request paths: use it only as a
+			// canonical UUID, never as the server sent it.
+			parsed, err := uuid.Parse(item.ID)
+			if err != nil {
+				return "", fmt.Errorf("the connector list returned an invalid connector ID for %q", name)
+			}
+			if id := parsed.String(); !slices.Contains(matches, id) {
+				matches = append(matches, id)
 			}
 		}
 	}

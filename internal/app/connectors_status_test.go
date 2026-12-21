@@ -199,3 +199,82 @@ func TestConnectorsEnableErrorIsTerminalSafe(t *testing.T) {
 		t.Fatalf("stderr carries a control character: %q", stderr)
 	}
 }
+
+// TestConnectorsNameLookupRejectsNonUUIDListID: an ID from the connector list
+// is used only if it parses as a UUID; a control sequence in it is never
+// printed or sent.
+func TestConnectorsNameLookupRejectsNonUUIDListID(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		if r.Method != http.MethodGet || r.Path != "/api/v1/data-connectors" {
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			w.WriteHeader(http.StatusTeapot)
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":"\u001b[31mevil\u001b[0m","name":"crm","provider":"http_api","status":"active"}]`))
+	})
+	code, stdout, stderr := runConnectors(t, server, store, "", "disable", "crm", "--workspace", "Main", "--yes")
+	if code != 1 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q, want 1", code, stdout, stderr)
+	}
+	if strings.ContainsRune(stdout+stderr, '\x1b') {
+		t.Fatalf("output carries a control character: stdout=%q stderr=%q", stdout, stderr)
+	}
+	if !strings.Contains(stderr, "invalid connector ID") {
+		t.Fatalf("stderr=%q, want an invalid connector ID error", stderr)
+	}
+	if fake.count() != 1 {
+		t.Fatalf("requests=%d, want only the list", fake.count())
+	}
+}
+
+// TestConnectorsNameLookupNormalizesListID: a list ID that parses as a UUID
+// is used in its canonical form.
+func TestConnectorsNameLookupNormalizesListID(t *testing.T) {
+	upper := strings.ToUpper("abcdef01-2345-6789-abcd-ef0123456789")
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		switch {
+		case r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors":
+			_, _ = w.Write([]byte(`[{"id":"{` + upper + `}","name":"crm","provider":"http_api","status":"suspended"}]`))
+		case r.Method == http.MethodPatch:
+			_, _ = w.Write([]byte(`{"id":"abcdef01-2345-6789-abcd-ef0123456789","name":"crm","status":"active"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.Path)
+			w.WriteHeader(http.StatusTeapot)
+		}
+	})
+	code, stdout, stderr := runConnectors(t, server, store, "", "enable", "crm", "--workspace", "Main")
+	if code != 0 {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if patch := lastPatch(t, fake); patch.Path != "/api/v1/data-connectors/abcdef01-2345-6789-abcd-ef0123456789" {
+		t.Fatalf("PATCH path=%q, want the canonical UUID", patch.Path)
+	}
+}
+
+// TestConnectorsNameLookupReachesConnectorPath: update, connect, reconnect
+// and manifests resolve a unique name and send their first connector request
+// to the resolved ID.
+func TestConnectorsNameLookupReachesConnectorPath(t *testing.T) {
+	for _, args := range [][]string{
+		{"update", "crm", "--add-capabilities", "x", "--yes"},
+		{"connect", "crm", "--no-browser"},
+		{"reconnect", "crm", "--no-browser", "--keep-secret"},
+		{"manifests", "list", "crm"},
+	} {
+		fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+			if r.Method == http.MethodGet && r.Path == "/api/v1/data-connectors" {
+				_, _ = w.Write([]byte(connectorListJSON))
+				return
+			}
+			w.WriteHeader(http.StatusTeapot)
+			_, _ = w.Write([]byte(`{"error":{"code":418,"message":"stop here"}}`))
+		})
+		_, _, stderr := runConnectors(t, server, store, "", append(args, "--workspace", "Main")...)
+		fake.mu.Lock()
+		requests := append([]consoleRequest(nil), fake.requests...)
+		fake.mu.Unlock()
+		if len(requests) < 2 || requests[0].Path != "/api/v1/data-connectors" || !strings.HasPrefix(requests[1].Path, "/api/v1/data-connectors/"+testConnectorID) {
+			t.Errorf("%v: requests=%#v stderr=%q, want the list then a request on %s", args, requests, stderr, testConnectorID)
+		}
+	}
+}
