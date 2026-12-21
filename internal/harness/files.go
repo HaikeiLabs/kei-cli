@@ -159,6 +159,12 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		return Result{}, fmt.Errorf("bundle payload changed without a version increase")
 	}
 	ledger := syncLedger{HarnessID: f.Kind(), Kind: f.Kind(), Bundle: r.BundleVersion, Digest: r.BundleDigest, NotAfter: r.NotAfter, Files: map[string]fileLedger{}, Skills: prior.Skills}
+	if f.Kind() == "opencode" {
+		ledger.ActiveConfig, _ = opencodeConfigPath(opts.Env)
+		for path, record := range prior.Files {
+			ledger.Files[path] = record
+		}
+	}
 	// inputs holds each file's bytes as they are on disk: the diff and the
 	// no-change check compare against them. stripped holds the same files
 	// with the previous sync's entries removed, which is what the render

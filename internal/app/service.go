@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -277,155 +276,9 @@ func launchdLogPath(home string) string {
 	return filepath.Join(home, "Library", "Logs", "kei-runtime.log")
 }
 
-// serviceConfigEnvVars are the environment variables that tell the background
-// service where the user's OpenCode config lives. The service starts without
-// the user's shell environment, so without them the policy sync resolves the
-// default ~/.config/opencode path and updates the wrong config file when the
-// shell sets XDG_CONFIG_HOME or OPENCODE_CONFIG (HAI-1522). No other variable
-// is ever copied, and never a token.
-var serviceConfigEnvVars = []string{"XDG_CONFIG_HOME", "OPENCODE_CONFIG"}
-
-// serviceEnvEntry is one environment variable recorded in a service
-// definition.
-type serviceEnvEntry struct {
-	Key   string
-	Value string
-}
-
-// serviceConfigEnvFor returns the environment entries to write into a service
-// definition at path, where parse extracts the entries recorded in an
-// existing definition. The invoking shell's current values win; a value only
-// present in the existing definition is carried over, so a run from a shell
-// without these variables (a cron job, a bare sh) never drops them. Values
-// must be absolute paths; unset or relative values are skipped.
-func serviceConfigEnvFor(path string, parse func([]byte) []serviceEnvEntry) []serviceEnvEntry {
-	var existing []serviceEnvEntry
-	if data, err := os.ReadFile(path); err == nil {
-		existing = parse(data)
-	}
-	prior := make(map[string]string, len(existing))
-	for _, e := range existing {
-		prior[e.Key] = e.Value
-	}
-	var entries []serviceEnvEntry
-	for _, key := range serviceConfigEnvVars {
-		if v := os.Getenv(key); v != "" && filepath.IsAbs(v) {
-			entries = append(entries, serviceEnvEntry{Key: key, Value: v})
-			continue
-		}
-		if v, ok := prior[key]; ok {
-			entries = append(entries, serviceEnvEntry{Key: key, Value: v})
-		}
-	}
-	return entries
-}
-
-var (
-	// plistEnvDictRe isolates the EnvironmentVariables dict of a launchd
-	// plist as written by installLaunchdService.
-	plistEnvDictRe = regexp.MustCompile(`(?s)<key>EnvironmentVariables</key>\s*<dict>(.*?)</dict>`)
-	// plistEnvPairRe matches one key/string pair inside that dict. Keys and
-	// values are XML-escaped, so '<' never appears literally.
-	plistEnvPairRe = regexp.MustCompile(`<key>([^<]*)</key>\s*<string>(.*?)</string>`)
-)
-
-// parsePlistEnv extracts the XDG_CONFIG_HOME/OPENCODE_CONFIG entries recorded
-// in a launchd plist. Unparsable or absent input yields nil.
-func parsePlistEnv(data []byte) []serviceEnvEntry {
-	dict := plistEnvDictRe.FindSubmatch(data)
-	if dict == nil {
-		return nil
-	}
-	var entries []serviceEnvEntry
-	for _, m := range plistEnvPairRe.FindAllStringSubmatch(string(dict[1]), -1) {
-		key := xmlUnescape(m[1])
-		if !isServiceConfigEnvVar(key) {
-			continue
-		}
-		entries = append(entries, serviceEnvEntry{Key: key, Value: xmlUnescape(m[2])})
-	}
-	return entries
-}
-
-// plistEnvXML renders entries as plist key/string pairs with XML-escaped
-// values, indented for the EnvironmentVariables dict.
-func plistEnvXML(entries []serviceEnvEntry) string {
-	var b strings.Builder
-	for _, e := range entries {
-		fmt.Fprintf(&b, "\t\t<key>%s</key>\n\t\t<string>%s</string>\n", xmlEscape(e.Key), xmlEscape(e.Value))
-	}
-	return b.String()
-}
-
-// xmlEscape escapes the characters that must not appear literally in a plist
-// string element.
-func xmlEscape(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(s)
-}
-
-// xmlUnescape reverses xmlEscape (and the standard quote entities a
-// hand-edited plist may contain).
+// xmlUnescape decodes entities in a service's config argument.
 func xmlUnescape(s string) string {
-	r := strings.NewReplacer("&lt;", "<", "&gt;", ">", "&quot;", "\"", "&apos;", "'", "&amp;", "&")
-	return r.Replace(s)
-}
-
-var systemdEnvLineRe = regexp.MustCompile(`(?m)^[ \t]*Environment=(?:"((?:[^"\\]|\\.)*)"|([^\n]*))[ \t]*$`)
-
-// parseSystemdEnv extracts the XDG_CONFIG_HOME/OPENCODE_CONFIG entries
-// recorded in a systemd user unit, in both the quoted and the bare
-// Environment=KEY=value form. Unparsable or absent input yields nil.
-func parseSystemdEnv(data []byte) []serviceEnvEntry {
-	var entries []serviceEnvEntry
-	for _, m := range systemdEnvLineRe.FindAllStringSubmatch(string(data), -1) {
-		raw := m[1]
-		if m[1] == "" && m[2] != "" {
-			raw = strings.TrimSpace(m[2])
-		}
-		key, value, ok := strings.Cut(raw, "=")
-		if !ok || !isServiceConfigEnvVar(key) {
-			continue
-		}
-		entries = append(entries, serviceEnvEntry{Key: key, Value: systemdEnvUnquote(value)})
-	}
-	return entries
-}
-
-// systemdEnvLines renders entries as quoted Environment= lines for a systemd
-// user unit.
-func systemdEnvLines(entries []serviceEnvEntry) string {
-	var b strings.Builder
-	for _, e := range entries {
-		fmt.Fprintf(&b, "Environment=\"%s=%s\"\n", e.Key, systemdEnvQuote(e.Value))
-	}
-	return b.String()
-}
-
-// systemdEnvQuote escapes a value for use inside a double-quoted systemd
-// Environment= assignment: backslash, double quote, and the % specifier.
-func systemdEnvQuote(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`).Replace(s)
-}
-
-// systemdEnvUnquote reverses systemdEnvQuote for a quoted value.
-func systemdEnvUnquote(s string) string {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
-		}
-		b.WriteByte(s[i])
-	}
-	return strings.ReplaceAll(b.String(), "%%", "%")
-}
-
-func isServiceConfigEnvVar(key string) bool {
-	for _, k := range serviceConfigEnvVars {
-		if k == key {
-			return true
-		}
-	}
-	return false
+	return strings.NewReplacer("&lt;", "<", "&gt;", ">", "&quot;", "\"", "&apos;", "'", "&amp;", "&").Replace(s)
 }
 
 func installLaunchdService(path, keiBinary, configPath string, stdout io.Writer) error {
@@ -450,11 +303,6 @@ func installLaunchdService(path, keiBinary, configPath string, stdout io.Writer)
 			return fmt.Errorf("bootout existing service: %w", err)
 		}
 	}
-
-	// Record the user's OpenCode config location from the invoking shell;
-	// carry over values already recorded in an existing definition so a run
-	// without these variables never drops them (HAI-1522).
-	envEntries := serviceConfigEnvFor(path, parsePlistEnv)
 
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -482,10 +330,10 @@ func installLaunchdService(path, keiBinary, configPath string, stdout io.Writer)
 	<dict>
 		<key>PATH</key>
 		<string>/usr/local/bin:/usr/bin:/bin</string>
-%s	</dict>
+	</dict>
 </dict>
 </plist>
-`, name, keiBinary, configPath, logFile, logFile, plistEnvXML(envEntries))
+`, name, keiBinary, configPath, logFile, logFile)
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create LaunchAgents directory: %w", err)
@@ -513,10 +361,6 @@ func installLaunchdService(path, keiBinary, configPath string, stdout io.Writer)
 }
 
 func installSystemdService(path, keiBinary, configPath string, stdout io.Writer) error {
-	// Record the user's OpenCode config location from the invoking shell;
-	// carry over values already recorded in an existing definition so a run
-	// without these variables never drops them (HAI-1522).
-	envEntries := serviceConfigEnvFor(path, parseSystemdEnv)
 	unit := fmt.Sprintf(`[Unit]
 Description=Kei Runtime Service
 After=network-online.target
@@ -525,12 +369,12 @@ Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=%s runtime heartbeat --config %s
-%sRestart=always
+Restart=always
 RestartSec=5
 
 [Install]
 WantedBy=default.target
-`, keiBinary, configPath, systemdEnvLines(envEntries))
+`, keiBinary, configPath)
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create systemd user directory: %w", err)

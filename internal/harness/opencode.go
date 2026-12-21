@@ -63,36 +63,25 @@ func opencodeConfigName() []string {
 // opencodeConfigPath resolves the user OpenCode config file that sync edits.
 // OpenCode also loads a project opencode.json(c), but Kei rules go to the
 // user config only (owner decision 2026-12-14); Apply warns when a project
-// config exists. The first of these that exists wins:
+// config exists. The highest-priority configured location wins:
 //  1. OPENCODE_CONFIG env var (explicit file path)
 //  2. $XDG_CONFIG_HOME/opencode/opencode.json(c)
 //  3. ~/.config/opencode/opencode.json(c)
 //
-// It returns the path and whether that file exists. When none exists the path
-// is the user opencode.json, which sync creates.
+// It returns the path and whether that file exists. Sync creates opencode.json
+// in the selected directory when neither supported name exists.
 func opencodeConfigPath(env Env) (string, bool) {
 	if path := env.getenv("OPENCODE_CONFIG"); path != "" {
 		return path, fileExists(path)
 	}
+	dir := opencodeConfigDir(env)
 	for _, name := range opencodeConfigName() {
-		if xdg := env.XDGConfigHome(); xdg != "" {
-			if p := filepath.Join(xdg, "opencode", name); fileExists(p) {
-				return p, true
-			}
-		}
-	}
-	home := env.Home
-	for _, name := range opencodeConfigName() {
-		if p := filepath.Join(home, ".config", "opencode", name); fileExists(p) {
+		p := filepath.Join(dir, name)
+		if fileExists(p) {
 			return p, true
 		}
 	}
-	// Return the default global path even when it doesn't exist, so the caller
-	// has something to hint about.
-	if xdg := env.XDGConfigHome(); xdg != "" {
-		return filepath.Join(xdg, "opencode", "opencode.json"), false
-	}
-	return filepath.Join(home, ".config", "opencode", "opencode.json"), false
+	return filepath.Join(dir, "opencode.json"), false
 }
 
 // opencodeProjectConfigPath reports the project opencode.json(c) OpenCode

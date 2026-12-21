@@ -368,64 +368,25 @@ func serviceInstallFixCommand(p doctorProbes, definition []byte) string {
 	return "kei runtime service install --config " + configPath
 }
 
-// checkServiceConfigEnv warns when the installed service definition records a
-// different XDG_CONFIG_HOME or OPENCODE_CONFIG than the invoking shell has:
-// the background policy sync would then update a different OpenCode config
-// than the one the shell's OpenCode reads (HAI-1522). Only variables the
-// shell sets to an absolute path are compared — a shell with a relative
-// value, with neither variable, or without an installed service gets no
-// warning. ok is false, and the check prints nothing, when no service
-// definition exists for the platform.
+// checkServiceConfigEnv reports relative shell paths and retained memory.
 func checkServiceConfigEnv(p doctorProbes) (doctorResult, bool) {
-	r := doctorResult{Name: "service config env"}
-	path := serviceDefinitionPathFor(p.goos)
-	if path == "" {
-		return r, false
-	}
-	definition, err := p.readFile(path)
-	if err != nil {
-		return r, false // no service installed
-	}
-	serviceEnv := map[string]string{}
-	if p.goos == "darwin" {
-		for _, e := range parsePlistEnv(definition) {
-			serviceEnv[e.Key] = e.Value
-		}
-	} else {
-		for _, e := range parseSystemdEnv(definition) {
-			serviceEnv[e.Key] = e.Value
-		}
-	}
-	var diffs []string
-	compared := false
-	for _, key := range serviceConfigEnvVars {
-		shellValue := ""
+	r := doctorResult{Name: "OpenCode config", Status: doctorPass}
+	for _, key := range []string{"XDG_CONFIG_HOME", "OPENCODE_CONFIG"} {
 		if p.getenv != nil {
-			shellValue = p.getenv(key)
-		}
-		if shellValue == "" || !filepath.IsAbs(shellValue) {
-			continue // unset or relative in the shell — no warning
-		}
-		compared = true
-		serviceValue, recorded := serviceEnv[key]
-		switch {
-		case !recorded:
-			diffs = append(diffs, key+" is not recorded in the service but the shell sets "+shellValue)
-		case serviceValue != shellValue:
-			diffs = append(diffs, key+" is "+serviceValue+" in the service but the shell sets "+shellValue)
+			if value := p.getenv(key); value != "" && !filepath.IsAbs(value) {
+				r.Status = doctorWarn
+				r.Detail = key + " is relative and is ignored"
+				return r, true
+			}
 		}
 	}
-	if !compared {
-		r.Status, r.Detail = doctorPass, "shell sets neither "+serviceConfigEnvVars[0]+" nor "+serviceConfigEnvVars[1]
-		return r, true
+	if p.getenv != nil && p.getenv("XDG_CONFIG_HOME") == "" && p.getenv("OPENCODE_CONFIG") == "" {
+		if dir := harness.RememberedOpenCodeFolder(p.harnessEnv.Home); dir != "" {
+			r.Detail = "shell sets neither variable; sync targets remembered folder " + dir
+			return r, true
+		}
 	}
-	if len(diffs) == 0 {
-		r.Status, r.Detail = doctorPass, "service records the same OpenCode config paths as the shell"
-		return r, true
-	}
-	r.Status = doctorWarn
-	r.Detail = strings.Join(diffs, "; ")
-	r.Fix = serviceInstallFixCommand(p, definition)
+	r.Detail = "OpenCode config path resolved"
 	return r, true
 }
 
