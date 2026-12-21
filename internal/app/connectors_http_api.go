@@ -128,13 +128,13 @@ func printHTTPAPI(w io.Writer, h *contract.HTTPAPI) {
 	for i, method := range h.AllowedMethods {
 		methods[i] = string(method)
 	}
-	fmt.Fprintf(w, "Base URL:    %s\nMethods:     %s\nPaths:       %s\n", h.RegisteredBaseURL, strings.Join(methods, ", "), strings.Join(h.AllowedPathPatterns, ", "))
+	safeFprintf(w, "Base URL:    %s\nMethods:     %s\nPaths:       %s\n", h.RegisteredBaseURL, strings.Join(methods, ", "), strings.Join(h.AllowedPathPatterns, ", "))
 	if len(h.QueryAllowlist) > 0 {
-		fmt.Fprintf(w, "Query:       %s\n", strings.Join(h.QueryAllowlist, ", "))
+		safeFprintf(w, "Query:       %s\n", strings.Join(h.QueryAllowlist, ", "))
 	}
 	auth := h.CredentialInjection.Name
 	if h.CredentialInjection.Scheme != "" {
 		auth += " (" + h.CredentialInjection.Scheme + ")"
 	}
-	fmt.Fprintf(w, "Auth header: %s\n", auth)
+	safeFprintf(w, "Auth header: %s\n", auth)
 }

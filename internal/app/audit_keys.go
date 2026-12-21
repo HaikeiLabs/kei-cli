@@ -230,7 +230,7 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 	active, err := hasActiveKeys(client, baseURL, token, orgID)
 	var statusErr *auditStatusError
 	if errors.As(err, &statusErr) {
-		fmt.Fprintln(stderr, auditHTTPError("audit keys create", statusErr.status, statusErr.body))
+		safeFprintln(stderr, auditHTTPError("audit keys create", statusErr.status, statusErr.body))
 		return 1
 	}
 	if err != nil {
@@ -269,7 +269,7 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintln(stderr, auditHTTPError("audit keys create", resp.StatusCode, respBody))
+		safeFprintln(stderr, auditHTTPError("audit keys create", resp.StatusCode, respBody))
 		return 1
 	}
 
@@ -293,7 +293,7 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "key_id: %s\npublic_key: %s\n", key.KeyID, key.PublicKey)
+	safeFprintf(stdout, "key_id: %s\npublic_key: %s\n", key.KeyID, key.PublicKey)
 	return 0
 }
 
@@ -338,7 +338,7 @@ func runAuditKeysListCommand(args []string, stdout, stderr io.Writer, client *ht
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintln(stderr, auditHTTPError("audit keys list", resp.StatusCode, respBody))
+		safeFprintln(stderr, auditHTTPError("audit keys list", resp.StatusCode, respBody))
 		return 1
 	}
 
@@ -364,7 +364,7 @@ func runAuditKeysListCommand(args []string, stdout, stderr io.Writer, client *ht
 		if displayName == "" {
 			displayName = k.Name
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.KeyID, k.PublicKey, displayName, k.State, k.Kind, created)
+		safeFprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.KeyID, k.PublicKey, displayName, k.State, k.Kind, created)
 	}
 	_ = tw.Flush()
 	return 0
@@ -421,7 +421,7 @@ func runAuditKeysDisableCommand(args []string, stdout, stderr io.Writer, stdin i
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintln(stderr, auditHTTPError("audit keys disable", resp.StatusCode, respBody))
+		safeFprintln(stderr, auditHTTPError("audit keys disable", resp.StatusCode, respBody))
 		return 1
 	}
 

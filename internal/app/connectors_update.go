@@ -129,7 +129,7 @@ func runConnectorsUpdate(args []string, stdout, stderr io.Writer, client *http.C
 
 	added, removed := capabilityDifference(currentNames, desiredNames)
 	if !*yes {
-		fmt.Fprintf(stderr, "connectors update would add [%s] and remove [%s] from the declared executable surface; pass --yes to confirm\n", strings.Join(added, ", "), strings.Join(removed, ", "))
+		safeFprintf(stderr, "connectors update would add [%s] and remove [%s] from the declared executable surface; pass --yes to confirm\n", strings.Join(added, ", "), strings.Join(removed, ", "))
 		return 2
 	}
 

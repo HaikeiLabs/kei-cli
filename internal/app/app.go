@@ -120,15 +120,16 @@ func (e *aipError) UnmarshalJSON(data []byte) error {
 		if reason == "" {
 			reason = wrapped.Error.Reason
 		}
+		// Reason and Message are server text that ends up on the terminal.
 		e.Detail = aipErrorDetail{
 			Code:    wrapped.Error.Code,
-			Reason:  reason,
-			Message: wrapped.Error.Message,
+			Reason:  terminalSafe(reason),
+			Message: terminalSafe(wrapped.Error.Message),
 		}
 		return nil
 	}
 
-	return fmt.Errorf("unrecognized error body: %s", string(data))
+	return fmt.Errorf("unrecognized error body: %s", terminalSafe(string(data)))
 }
 
 type aipErrorDetail struct {
@@ -139,10 +140,14 @@ type aipErrorDetail struct {
 
 // Main dispatches CLI commands and returns the process exit code.
 func Main(version, command string, args []string, stdout, stderr io.Writer, stdin io.Reader) int {
-	finishUpdateNotice := startUpdateNotice(command, args, stdout, stderr, version)
-	code := dispatch(version, command, args, stdout, stderr, stdin)
-	finishUpdateNotice()
-	return code
+	// Everything kei prints goes through terminalSafeWriter: server text can
+	// never drive the terminal, whichever print site it reaches.
+	return withTerminalSafeOutput(stdout, stderr, func(stdout, stderr io.Writer) int {
+		finishUpdateNotice := startUpdateNotice(command, args, stdout, stderr, version)
+		code := dispatch(version, command, args, stdout, stderr, stdin)
+		finishUpdateNotice()
+		return code
+	})
 }
 
 // dispatch runs one command and returns its exit code.
@@ -412,6 +417,13 @@ func runBotCredentialCommand(args []string, stdout, stderr io.Writer, client *ht
 }
 
 func writerIsTerminal(w io.Writer) bool {
+	for {
+		wrapped, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		w = wrapped.Unwrap()
+	}
 	file, ok := w.(*os.File)
 	if !ok {
 		return false
@@ -477,7 +489,7 @@ func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 	if *jsonOutput {
 		_ = json.NewEncoder(stdout).Encode(map[string]string{"installation_id": installation.ID, "next_step": next})
 	} else {
-		fmt.Fprintf(stdout, "installation ID: %s\n%s\n", installation.ID, next)
+		safeFprintf(stdout, "installation ID: %s\n%s\n", installation.ID, next)
 	}
 	return 0
 }
@@ -553,7 +565,7 @@ func createBotInstallationWithOptions(ctx context.Context, apiURL, agentID, plat
 	if installation.ID == "" {
 		return nil, errors.New("installation response is incomplete")
 	}
-	fmt.Fprintf(stdout, "Created pending %s installation %q (%s).\n", platform, displayName, installation.ID)
+	safeFprintf(stdout, "Created pending %s installation %q (%s).\n", platform, displayName, installation.ID)
 	return &installation, nil
 }
 
@@ -574,8 +586,8 @@ func login(ctx context.Context, apiURL, version string, stdout io.Writer, client
 	}
 
 	fmt.Fprintln(stdout, "Open this URL in a browser and approve the CLI:")
-	fmt.Fprintln(stdout, verificationURL)
-	fmt.Fprintf(stdout, "Verification code: %s\n", start.UserCode)
+	safeFprintln(stdout, verificationURL)
+	safeFprintf(stdout, "Verification code: %s\n", start.UserCode)
 	if err := openBrowser(verificationURL); err != nil {
 		fmt.Fprintf(stdout, "Could not open a browser automatically; use the URL above. (%v)\n", err)
 	}
@@ -622,14 +634,14 @@ func login(ctx context.Context, apiURL, version string, stdout io.Writer, client
 			if err != nil {
 				// Fall back to the org ID and warn on stderr.
 				fmt.Fprintf(os.Stderr, "warning: could not fetch organization name: %v\n", err)
-				fmt.Fprintf(stdout, "Logged in to Kei for organization %s.\n", orgID)
+				safeFprintf(stdout, "Logged in to Kei for organization %s.\n", orgID)
 				return nil
 			}
 			workspaces, wsErr := listWorkspaces(ctx, client, baseURL, exch.AccessToken)
 			if wsName := pickDefaultWorkspaceName(workspaces, wsErr); wsName != "" {
-				fmt.Fprintf(stdout, "Logged in to Kei for organization %s.\nWorkspace: %s\n", orgName, wsName)
+				safeFprintf(stdout, "Logged in to Kei for organization %s.\nWorkspace: %s\n", orgName, wsName)
 			} else {
-				fmt.Fprintf(stdout, "Logged in to Kei for organization %s.\n", orgName)
+				safeFprintf(stdout, "Logged in to Kei for organization %s.\n", orgName)
 			}
 		} else {
 			fmt.Fprintln(stdout, "Logged in to Kei.")

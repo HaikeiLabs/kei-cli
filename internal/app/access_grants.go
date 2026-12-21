@@ -217,7 +217,7 @@ func runAccessGrantCreate(args []string, stdout, stderr io.Writer, client *http.
 		fmt.Fprintf(stderr, "access grant create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created access grant %s (%s → %s, expires %s).\nGrant ID: %s\n",
+	safeFprintf(stdout, "Created access grant %s (%s → %s, expires %s).\nGrant ID: %s\n",
 		created.principal(), created.principal(), created.target(), created.ExpireTime, created.ID)
 	return 0
 }
@@ -271,7 +271,7 @@ func runAccessGrantList(args []string, stdout, stderr io.Writer, client *http.Cl
 		if g.Reason != nil {
 			r = *g.Reason
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", g.ID, g.principal(), g.target(), r, g.ExpireTime)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\n", g.ID, g.principal(), g.target(), r, g.ExpireTime)
 	}
 	_ = table.Flush()
 	return 0
@@ -319,13 +319,13 @@ func runAccessGrantGet(args []string, stdout, stderr io.Writer, client *http.Cli
 	if g.Reason != nil {
 		r = *g.Reason
 	}
-	fmt.Fprintf(stdout, "ID:          %s\nPrincipal:   %s\nTarget:      %s\nExpires:     %s\n", g.ID, g.principal(), g.target(), g.ExpireTime)
+	safeFprintf(stdout, "ID:          %s\nPrincipal:   %s\nTarget:      %s\nExpires:     %s\n", g.ID, g.principal(), g.target(), g.ExpireTime)
 	if r != "" {
-		fmt.Fprintf(stdout, "Reason:      %s\n", r)
+		safeFprintf(stdout, "Reason:      %s\n", r)
 	}
-	fmt.Fprintf(stdout, "Created:     %s\n", g.CreatedAt)
+	safeFprintf(stdout, "Created:     %s\n", g.CreatedAt)
 	if g.RevokedAt != nil {
-		fmt.Fprintf(stdout, "Revoked:     %s\n", *g.RevokedAt)
+		safeFprintf(stdout, "Revoked:     %s\n", *g.RevokedAt)
 	}
 	return 0
 }
@@ -373,6 +373,6 @@ func runAccessGrantRevoke(args []string, stdout, stderr io.Writer, client *http.
 		fmt.Fprintf(stderr, "access grant revoke: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Access grant %s revoked.\n", g.ID)
+	safeFprintf(stdout, "Access grant %s revoked.\n", g.ID)
 	return 0
 }

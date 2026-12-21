@@ -209,7 +209,7 @@ func printAgentMoveNextSteps(w io.Writer, payload []byte) {
 		if installation.Name != "" {
 			label += " (" + installation.Name + ")"
 		}
-		fmt.Fprintf(w, "  - Installation %s: run `kei-proxy policy sync --force`.\n", label)
+		safeFprintf(w, "  - Installation %s: run `kei-proxy policy sync --force`.\n", label)
 	}
 	fmt.Fprintln(w, "The running kei-proxy re-resolves its identity on the next authorization.")
 	printAgentMoveProfileFollowUp(w, payload)
@@ -343,7 +343,7 @@ func printAgentMoveProfileFollowUp(w io.Writer, payload []byte) {
 	if assignment.Action != "drop" {
 		fmt.Fprint(w, "The move is blocked by default; retry with --model-profile drop. ")
 	}
-	fmt.Fprintf(w, "Model profile follow-up: recreate %s in the destination workspace %s, assign it to agent %s with `kei model-profiles create --workspace %s --display-name %q ... --agent %s` (API keys are read from stdin), then restart the runtime.\n", name, plan.DestinationWorkspace.ID, plan.Agent.ID, plan.DestinationWorkspace.ID, assignment.Name, plan.Agent.ID)
+	safeFprintf(w, "Model profile follow-up: recreate %s in the destination workspace %s, assign it to agent %s with `kei model-profiles create --workspace %s --display-name %q ... --agent %s` (API keys are read from stdin), then restart the runtime.\n", name, plan.DestinationWorkspace.ID, plan.Agent.ID, plan.DestinationWorkspace.ID, assignment.Name, plan.Agent.ID)
 }
 
 func printAgentMoveBlockers(w io.Writer, payload []byte) {
@@ -373,7 +373,7 @@ func printAgentMoveBlockers(w io.Writer, payload []byte) {
 		if resource != "" {
 			line += " (" + resource + ")"
 		}
-		fmt.Fprintln(w, line+agentMoveBlockerResolution(reason))
+		safeFprintln(w, line+agentMoveBlockerResolution(reason))
 	}
 }
 

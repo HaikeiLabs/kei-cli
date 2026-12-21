@@ -121,7 +121,7 @@ func runAuditDecryptCommand(args []string, stdout, stderr io.Writer, client *htt
 	}
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintln(stderr, auditHTTPError("audit decrypt", resp.StatusCode, respBody))
+		safeFprintln(stderr, auditHTTPError("audit decrypt", resp.StatusCode, respBody))
 		return 1
 	}
 

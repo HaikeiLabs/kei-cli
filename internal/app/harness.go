@@ -162,7 +162,7 @@ func runHarnessAdd(args []string, stdout, stderr io.Writer, client *http.Client,
 		fmt.Fprintf(stderr, "harness add: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Added %s harness (%s) for agent %s.\n", result.Kind, result.AgentName, result.AgentID)
+	safeFprintf(stdout, "Added %s harness (%s) for agent %s.\n", result.Kind, result.AgentName, result.AgentID)
 	return 0
 }
 
@@ -286,9 +286,9 @@ func runHarnessList(args []string, stdout, stderr io.Writer, client *http.Client
 		}
 		for _, h := range harnesses {
 			if h.LastSyncedAt != "" {
-				fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID, h.LastSyncedAt)
+				safeFprintf(stdout, "%s\t%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID, h.LastSyncedAt)
 			} else {
-				fmt.Fprintf(stdout, "%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID)
+				safeFprintf(stdout, "%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID)
 			}
 		}
 	}
@@ -412,6 +412,10 @@ func responseError(payload []byte, status int, err error) string {
 }
 
 func harnessResponseError(payload []byte, status int, err error) string {
+	return terminalSafe(rawHarnessResponseError(payload, status, err))
+}
+
+func rawHarnessResponseError(payload []byte, status int, err error) string {
 	if err != nil {
 		return err.Error()
 	}
@@ -1017,7 +1021,7 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 				// HAI-641: the skills inventory is advisory. Until the catalog
 				// accepts installed_skills, a 400/404 only warns.
 				if err := reportInstalledSkills(ctx, client, config, registered.AgentID); err != nil {
-					fmt.Fprintf(stderr, "harness sync: report installed skills for %s: %v\n", registered.AgentID, err)
+					safeFprintf(stderr, "harness sync: report installed skills for %s: %v\n", registered.AgentID, err)
 				}
 			} else if err := reportDesktopHarnessSync(ctx, client, config, h.Kind(), bundle, payload, now()); err != nil {
 				fmt.Fprintf(stderr, "harness sync: %s: report_failed: %s\n", h.Kind(), safeSyncDetail(err))

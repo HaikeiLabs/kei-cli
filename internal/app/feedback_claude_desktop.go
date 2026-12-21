@@ -200,7 +200,7 @@ func listClaudeDesktopConversations(conversations []claudeDesktopConversation, s
 		if i >= limit {
 			break
 		}
-		fmt.Fprintf(stdout, "  %s  %s  %s\n", conv.UUID, conv.Name, claudeDesktopDate(conv.CreatedAt))
+		safeFprintf(stdout, "  %s  %s  %s\n", conv.UUID, conv.Name, claudeDesktopDate(conv.CreatedAt))
 	}
 }
 

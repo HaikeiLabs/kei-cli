@@ -106,7 +106,7 @@ func runWorkspaceUseCommand(args []string, stdout, stderr io.Writer, client *htt
 		fmt.Fprintf(stderr, "workspaces use: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Now using workspace %s.\n", workspace.Name)
+	safeFprintf(stdout, "Now using workspace %s.\n", workspace.Name)
 	return 0
 }
 
@@ -187,9 +187,9 @@ func runWorkspaceListCommand(args []string, stdout, stderr io.Writer, client *ht
 	}
 	for _, w := range workspaces {
 		if w.Name == currentName {
-			fmt.Fprintf(stdout, "* %s\n", w.Name)
+			safeFprintf(stdout, "* %s\n", w.Name)
 		} else {
-			fmt.Fprintf(stdout, "  %s\n", w.Name)
+			safeFprintf(stdout, "  %s\n", w.Name)
 		}
 	}
 	return 0
@@ -241,7 +241,7 @@ func runWorkspaceCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 		_ = enc.Encode(created)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Created workspace %s.\nWorkspace ID: %s\n", created.Name, created.ID)
+	safeFprintf(stdout, "Created workspace %s.\nWorkspace ID: %s\n", created.Name, created.ID)
 	return 0
 }
 
@@ -352,10 +352,10 @@ func runWorkspaceGetCommand(args []string, stdout, stderr io.Writer, client *htt
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "ID:        %s\n", detail.ID)
-	fmt.Fprintf(stdout, "Name:      %s\n", detail.Name)
-	fmt.Fprintf(stdout, "Default:   %t\n", detail.IsDefault)
-	fmt.Fprintf(stdout, "Org ID:    %s\n", detail.OrgID)
+	safeFprintf(stdout, "ID:        %s\n", detail.ID)
+	safeFprintf(stdout, "Name:      %s\n", detail.Name)
+	safeFprintf(stdout, "Default:   %t\n", detail.IsDefault)
+	safeFprintf(stdout, "Org ID:    %s\n", detail.OrgID)
 	return 0
 }
 
@@ -409,7 +409,7 @@ func runWorkspaceUpdateCommand(args []string, stdout, stderr io.Writer, client *
 		_, _ = stdout.Write(payload)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Renamed workspace %s (ID: %s) to %s.\n", ws.Name, ws.ID, renamed.Name)
+	safeFprintf(stdout, "Renamed workspace %s (ID: %s) to %s.\n", ws.Name, ws.ID, renamed.Name)
 	return 0
 }
 
@@ -458,7 +458,7 @@ func runWorkspaceMembersList(args []string, stdout, stderr io.Writer, client *ht
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "USER ID\tEMAIL\tROLE\tJOINED")
 	for _, m := range members {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", m.UserID, m.Email, m.Role, m.JoinedAt)
+		safeFprintf(table, "%s\t%s\t%s\t%s\n", m.UserID, m.Email, m.Role, m.JoinedAt)
 	}
 	_ = table.Flush()
 	return 0
@@ -530,11 +530,11 @@ func runWorkspaceMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Re
 	}
 	if existing != nil {
 		if !roleExplicit {
-			fmt.Fprintf(stdout, "%s is already a member of workspace %s (role %s); nothing to change.\n", pos[1], ws.Name, existing.Role)
+			safeFprintf(stdout, "%s is already a member of workspace %s (role %s); nothing to change.\n", pos[1], ws.Name, existing.Role)
 			return 0
 		}
 		if existing.Role == *role {
-			fmt.Fprintf(stdout, "%s already has role %s in workspace %s; nothing to change.\n", pos[1], *role, ws.Name)
+			safeFprintf(stdout, "%s already has role %s in workspace %s; nothing to change.\n", pos[1], *role, ws.Name)
 			return 0
 		}
 		if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Change role of %s in workspace %s (%s) from %s to %s? Pass --yes to confirm without prompting.", pos[1], ws.Name, ws.ID, existing.Role, *role)) {
@@ -544,7 +544,7 @@ func runWorkspaceMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Re
 			fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Changed role of %s in workspace %s from %s to %s.\n", pos[1], ws.Name, existing.Role, *role)
+		safeFprintf(stdout, "Changed role of %s in workspace %s from %s to %s.\n", pos[1], ws.Name, existing.Role, *role)
 		return 0
 	}
 	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Add %s to workspace %s (%s) with role %s? Pass --yes to confirm without prompting.", pos[1], ws.Name, ws.ID, effectiveRole)) {
@@ -554,7 +554,7 @@ func runWorkspaceMembersAdd(args []string, stdout, stderr io.Writer, stdin io.Re
 		fmt.Fprintf(stderr, "workspaces members add: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Added %s to workspace %s (role %s).\n", pos[1], ws.Name, effectiveRole)
+	safeFprintf(stdout, "Added %s to workspace %s (role %s).\n", pos[1], ws.Name, effectiveRole)
 	return 0
 }
 

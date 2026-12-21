@@ -592,7 +592,7 @@ func runModelProfilesList(args []string, stdout, stderr io.Writer, client *http.
 		if p.CredentialSource == "reference" && p.SecretRef != "" {
 			secret = p.SecretRef
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.DisplayName, p.ProfileID, p.DefaultModel, p.AuthType, source, p.Status, defaultProfile, p.Endpoint, secret)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.DisplayName, p.ProfileID, p.DefaultModel, p.AuthType, source, p.Status, defaultProfile, p.Endpoint, secret)
 	}
 	_ = table.Flush()
 	return 0

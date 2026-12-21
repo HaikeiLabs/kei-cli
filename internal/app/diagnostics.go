@@ -101,7 +101,7 @@ func runOrganizationDiagnosticsGet(args []string, stdout, stderr io.Writer, clie
 		fmt.Fprintf(stderr, "diagnostics organization get: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Organization diagnostics mode: %s\n", settings.DiagnosticsMode)
+	safeFprintf(stdout, "Organization diagnostics mode: %s\n", settings.DiagnosticsMode)
 	if settings.DiagnosticsMode == "enabled" {
 		fmt.Fprintln(stdout, "All configured agents and runtime installations are eligible unless locally opted out.")
 	} else {
@@ -153,7 +153,7 @@ func runOrganizationDiagnosticsSet(args []string, stdout, stderr io.Writer, stdi
 		fmt.Fprintf(stderr, "diagnostics organization set: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Organization diagnostics mode set to %s.\n", settings.DiagnosticsMode)
+	safeFprintf(stdout, "Organization diagnostics mode set to %s.\n", settings.DiagnosticsMode)
 	return 0
 }
 

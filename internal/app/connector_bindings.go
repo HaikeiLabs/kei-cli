@@ -175,7 +175,7 @@ func runConnectorBindingsList(args []string, stdout, stderr io.Writer, client *h
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tAGENT\tCONNECTOR\tCAPABILITIES\tCREATED")
 	for _, binding := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", binding.ID, binding.AgentID, binding.ConnectorID,
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\n", binding.ID, binding.AgentID, binding.ConnectorID,
 			strings.Join(binding.Capabilities, ", "), binding.CreatedAt)
 	}
 	_ = table.Flush()
@@ -224,11 +224,11 @@ func runConnectorBindingsGet(args []string, stdout, stderr io.Writer, client *ht
 		fmt.Fprintf(stderr, "connector-bindings get: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "ID:         %s\nAgent:      %s\nConnector:  %s\n", binding.ID, binding.AgentID, binding.ConnectorID)
+	safeFprintf(stdout, "ID:         %s\nAgent:      %s\nConnector:  %s\n", binding.ID, binding.AgentID, binding.ConnectorID)
 	if len(binding.Capabilities) > 0 {
-		fmt.Fprintf(stdout, "Capabilities: %s\n", strings.Join(binding.Capabilities, ", "))
+		safeFprintf(stdout, "Capabilities: %s\n", strings.Join(binding.Capabilities, ", "))
 	}
-	fmt.Fprintf(stdout, "Created:    %s\n", binding.CreatedAt)
+	safeFprintf(stdout, "Created:    %s\n", binding.CreatedAt)
 	return 0
 }
 
@@ -293,9 +293,9 @@ func runConnectorBindingsCreate(args []string, stdout, stderr io.Writer, client 
 		fmt.Fprintf(stderr, "connector-bindings create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created connector binding %s.\nAgent:      %s\nConnector:  %s\n", created.ID, created.AgentID, created.ConnectorID)
+	safeFprintf(stdout, "Created connector binding %s.\nAgent:      %s\nConnector:  %s\n", created.ID, created.AgentID, created.ConnectorID)
 	if len(created.Capabilities) > 0 {
-		fmt.Fprintf(stdout, "Capabilities: %s\n", strings.Join(created.Capabilities, ", "))
+		safeFprintf(stdout, "Capabilities: %s\n", strings.Join(created.Capabilities, ", "))
 	}
 	return 0
 }

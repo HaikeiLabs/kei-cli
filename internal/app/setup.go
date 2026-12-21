@@ -98,7 +98,7 @@ func runSetupCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 			fmt.Fprintf(stderr, "setup failed: could not verify runtime token: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Verified runtime installation %s for organization %s (%s).\n", identity.ID, identity.OrgID, identity.Platform)
+		safeFprintf(stdout, "Verified runtime installation %s for organization %s (%s).\n", identity.ID, identity.OrgID, identity.Platform)
 	}
 	if err := saveRuntimeConfig(*path, config); err != nil {
 		fmt.Fprintf(stderr, "setup failed: %v\n", err)

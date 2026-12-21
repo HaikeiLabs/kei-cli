@@ -199,7 +199,7 @@ func runGroupsChildren(args []string, stdout, stderr io.Writer, stdin io.Reader,
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tNAME")
 	for _, child := range children {
-		fmt.Fprintf(table, "%s\t%s\n", child.ID, child.Name)
+		safeFprintf(table, "%s\t%s\n", child.ID, child.Name)
 	}
 	_ = table.Flush()
 	return 0

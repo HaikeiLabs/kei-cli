@@ -372,7 +372,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		fmt.Fprintf(stderr, "feedback: submission returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+		safeFprintf(stderr, "feedback: submission returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
 		return 1
 	}
 	var submitted feedbackSubmissionResponse
@@ -380,7 +380,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 		fmt.Fprintf(stderr, "feedback: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Feedback submitted: %s\n", submitted.ReportID)
+	safeFprintf(stdout, "Feedback submitted: %s\n", submitted.ReportID)
 	return 0
 }
 

@@ -189,7 +189,7 @@ func printAuditQueryTable(w io.Writer, records []auditQueryRecord) {
 			}
 		}
 		resources := strings.Join(r.ResourcesTouched, ",")
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
+		safeFprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 			dashIfEmpty(r.InvokedAt), dashIfEmpty(r.Decision), dashIfEmpty(user), agent, dashIfEmpty(r.ToolName), dashIfEmpty(resources))
 	}
 	_ = tw.Flush()
@@ -253,12 +253,12 @@ func auditRequest(session *apiSession, command, method, path string, query url.V
 	}
 	status, payload, err := doRequestWithLimit(session.client, req, 16<<20)
 	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", command, withCLIUpgradeHint(session.client, err))
+		safeFprintf(stderr, "%s: %v\n", command, withCLIUpgradeHint(session.client, err))
 		return nil, false
 	}
 	if status < 200 || status > 299 {
 		if reason, denied := auditPolicyDenial(payload); denied {
-			fmt.Fprintf(stderr, "%s: denied by policy (HTTP %d): %s\n", command, status, reason)
+			safeFprintf(stderr, "%s: denied by policy (HTTP %d): %s\n", command, status, reason)
 			return nil, false
 		}
 		fmt.Fprintln(stderr, auditHTTPError(command, status, payload))

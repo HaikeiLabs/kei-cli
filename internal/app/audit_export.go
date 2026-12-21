@@ -124,11 +124,11 @@ func runAuditExportCommand(args []string, stdout, stderr io.Writer, client *http
 		if message == "" {
 			message = "the export failed"
 		}
-		fmt.Fprintf(stderr, "audit export: %s failed: %s\n", op.Name, message)
+		safeFprintf(stderr, "audit export: %s failed: %s\n", op.Name, message)
 		return 1
 	}
 	if op.Done && (op.Result == nil || op.Result.DownloadURL == "") {
-		fmt.Fprintf(stderr, "audit export: %s finished without a download URL\n", op.Name)
+		safeFprintf(stderr, "audit export: %s finished without a download URL\n", op.Name)
 		return 1
 	}
 	if op.Done && *out != "" {
@@ -143,13 +143,13 @@ func runAuditExportCommand(args []string, stdout, stderr io.Writer, client *http
 	}
 	switch {
 	case !op.Done:
-		fmt.Fprintf(stdout, "Export started: %s (%s)\n", op.Name, strings.ToLower(dashIfEmpty(op.State)))
+		safeFprintf(stdout, "Export started: %s (%s)\n", op.Name, strings.ToLower(dashIfEmpty(op.State)))
 		fmt.Fprintln(stdout, "Run kei audit export again with --wait to wait for the file and --out FILE to save it.")
 	case *out != "":
-		fmt.Fprintf(stdout, "Exported %d records to %s\n", op.Result.RecordCount, *out)
+		safeFprintf(stdout, "Exported %d records to %s\n", op.Result.RecordCount, *out)
 	default:
-		fmt.Fprintf(stdout, "Exported %d records.\n", op.Result.RecordCount)
-		fmt.Fprintf(stdout, "Download URL (expires %s):\n%s\n", dashIfEmpty(op.Result.ExpiresAt), op.Result.DownloadURL)
+		safeFprintf(stdout, "Exported %d records.\n", op.Result.RecordCount)
+		safeFprintf(stdout, "Download URL (expires %s):\n%s\n", dashIfEmpty(op.Result.ExpiresAt), op.Result.DownloadURL)
 	}
 	return 0
 }
@@ -183,7 +183,7 @@ func waitForAuditOperation(session *apiSession, base string, op auditOperation, 
 	delay := auditExportPollInterval
 	for {
 		if time.Now().After(deadline) {
-			fmt.Fprintf(stderr, "audit export: timed out after %s waiting for %s; it may still finish on the server\n", auditExportTimeout, op.Name)
+			safeFprintf(stderr, "audit export: timed out after %s waiting for %s; it may still finish on the server\n", auditExportTimeout, op.Name)
 			return nil, op, false
 		}
 		time.Sleep(min(delay, time.Until(deadline)))

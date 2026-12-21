@@ -151,10 +151,10 @@ func runBotAgentsAdd(args []string, stdout, stderr io.Writer, client *http.Clien
 		fmt.Fprintf(stderr, "%s: %s\n", command, terminalSafe(err.Error()))
 		switch {
 		case status == http.StatusNotFound && strings.Contains(err.Error(), "installation not found"):
-			fmt.Fprintf(stderr, "Your organization has no bot %s. List your bots with: kei bot list\n", *installationID)
+			safeFprintf(stderr, "Your organization has no bot %s. List your bots with: kei bot list\n", *installationID)
 		case status == http.StatusNotFound || status == http.StatusUnprocessableEntity:
 			// The catalog gives one answer for both reasons, on purpose.
-			fmt.Fprintf(stderr, "Agent %s does not exist in your organization, or it is in another workspace than the bot. Check with:\n  kei agents get %s\n  kei bot status --installation %s\n", *agentID, *agentID, *installationID)
+			safeFprintf(stderr, "Agent %s does not exist in your organization, or it is in another workspace than the bot. Check with:\n  kei agents get %s\n  kei bot status --installation %s\n", *agentID, *agentID, *installationID)
 		}
 		return 1
 	}
