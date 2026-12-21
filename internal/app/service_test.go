@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -460,5 +461,30 @@ func TestRestartRuntimeServiceInstalled(t *testing.T) {
 	}
 	if gotName != wantName || strings.Join(gotArgs, "\x00") != strings.Join(wantArgs, "\x00") {
 		t.Fatalf("called %s %v, want %s %v", gotName, gotArgs, wantName, wantArgs)
+	}
+}
+
+func TestSystemdReinstallRestartsService(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	old := sysCommand
+	var commands []string
+	sysCommand = func(name string, args ...string) *exec.Cmd {
+		commands = append(commands, strings.Join(append([]string{name}, args...), " "))
+		return exec.Command("true")
+	}
+	t.Cleanup(func() { sysCommand = old })
+	path := filepath.Join(home, "systemd", "kei.service")
+	for i := 0; i < 2; i++ {
+		if err := installSystemdService(path, "/kei", "/config", io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{
+		"systemctl --user daemon-reload", "systemctl --user enable " + serviceName(), "systemctl --user restart " + serviceName(),
+		"systemctl --user daemon-reload", "systemctl --user enable " + serviceName(), "systemctl --user restart " + serviceName(),
+	}
+	if !reflect.DeepEqual(commands, want) {
+		t.Fatalf("systemctl commands = %q; want %q", commands, want)
 	}
 }

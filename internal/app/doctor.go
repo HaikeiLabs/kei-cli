@@ -341,33 +341,6 @@ func checkRuntimeService(p doctorProbes) doctorResult {
 	return r
 }
 
-var (
-	// plistConfigArgRe reads the --config argument out of the runtime
-	// service plist's ProgramArguments.
-	plistConfigArgRe = regexp.MustCompile(`<string>--config</string>\s*<string>([^<]*)</string>`)
-	// unitConfigArgRe reads the --config argument out of the systemd unit's
-	// ExecStart line.
-	unitConfigArgRe = regexp.MustCompile(`(?m)^ExecStart=.*[ \t]--config[ \t]+(\S+)`)
-)
-
-// serviceInstallFixCommand returns the kei runtime service install command
-// that rewrites the definition while keeping its current config path: the
-// default config path needs no flag, any other path needs --config. When the
-// definition carries no readable --config argument the service resolves the
-// default, so the plain command is right.
-func serviceInstallFixCommand(p doctorProbes, definition []byte) string {
-	configPath := ""
-	if m := plistConfigArgRe.FindSubmatch(definition); m != nil {
-		configPath = xmlUnescape(string(m[1]))
-	} else if m := unitConfigArgRe.FindSubmatch(definition); m != nil {
-		configPath = string(m[1])
-	}
-	if configPath == "" || configPath == p.configPath {
-		return "kei runtime service install"
-	}
-	return "kei runtime service install --config " + configPath
-}
-
 // checkServiceConfigEnv reports relative shell paths and retained memory.
 func checkServiceConfigEnv(p doctorProbes) (doctorResult, bool) {
 	r := doctorResult{Name: "OpenCode config", Status: doctorPass}
