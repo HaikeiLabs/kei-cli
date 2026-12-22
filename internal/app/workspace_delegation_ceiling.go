@@ -130,17 +130,21 @@ func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer
 	_, payload, err := session.do(http.MethodPatch, workspaceDelegationCeilingPath(session), nil, request)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
-		fmt.Fprintln(stderr, "The PATCH may have succeeded despite this error; verify the same workspace with 'kei workspaces delegation-ceiling get' before retrying.")
+		warnCeilingUpdateOutcome(stderr, session.workspaceID)
 		return 1
 	}
 	ceiling, err := decodeWorkspaceDelegationCeiling(payload)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
-		fmt.Fprintln(stderr, "The PATCH may have succeeded despite this error; verify the same workspace with 'kei workspaces delegation-ceiling get' before retrying.")
+		warnCeilingUpdateOutcome(stderr, session.workspaceID)
 		return 1
 	}
 	writeWorkspaceDelegationCeiling(stdout, ceiling)
 	return 0
+}
+
+func warnCeilingUpdateOutcome(stderr io.Writer, workspaceID string) {
+	fmt.Fprintf(stderr, "The PATCH may have succeeded despite this error; verify before retrying: kei workspaces delegation-ceiling get --workspace %q\n", workspaceID)
 }
 
 func decodeWorkspaceDelegationCeiling(payload []byte) (workspaceDelegationCeiling, error) {

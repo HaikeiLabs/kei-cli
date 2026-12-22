@@ -183,7 +183,7 @@ func TestWorkspaceDelegationCeilingPatchFailureWarnsOutcomeMayBeUncertain(t *tes
 			})
 			var stdout, stderr bytes.Buffer
 			code := runWorkspaceDelegationCeilingUpdate([]string{"--workspace", "Main", "--max-authority-duration-seconds", "7200"}, &stdout, &stderr, http.DefaultClient, store)
-			if code != 1 || !strings.Contains(stderr.String(), "PATCH may have succeeded") || !strings.Contains(stderr.String(), strconv.Itoa(status)) {
+			if code != 1 || !strings.Contains(stderr.String(), "PATCH may have succeeded") || !strings.Contains(stderr.String(), strconv.Itoa(status)) || !strings.Contains(stderr.String(), `--workspace "`+testWorkspaceID+`"`) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 			}
 			if fake.count() != 1 || stdout.Len() != 0 {
@@ -200,7 +200,7 @@ func TestWorkspaceDelegationCeilingMalformedPatchResponseWarns(t *testing.T) {
 	fake.workspacesJSON = `[{"id":"` + testWorkspaceID + `","name":"Main"}]`
 	var stdout, stderr bytes.Buffer
 	code := runWorkspaceDelegationCeilingUpdate([]string{"--workspace", "Main", "--max-authority-duration-seconds", "7200"}, &stdout, &stderr, http.DefaultClient, store)
-	if code != 1 || fake.count() != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "PATCH may have succeeded") {
+	if code != 1 || fake.count() != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "PATCH may have succeeded") || !strings.Contains(stderr.String(), `--workspace "`+testWorkspaceID+`"`) {
 		t.Fatalf("exit=%d requests=%d stdout=%q stderr=%q", code, fake.count(), stdout.String(), stderr.String())
 	}
 }
