@@ -351,7 +351,7 @@ func openOrgSession(command string, sel workspaceSelection, stderr io.Writer, cl
 		return nil, false
 	}
 	session := &orgSession{client: client, baseURL: baseURL, token: token, orgID: orgID}
-	if sel.value != "" {
+	if sel.value != "" || sel.pickDefault {
 		workspaceID, err := resolveWorkspaceSelection(context.Background(), client, baseURL, token, sel)
 		if err != nil {
 			fmt.Fprintf(stderr, "%s: %v\n", command, err)

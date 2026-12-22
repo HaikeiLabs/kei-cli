@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -32,6 +33,70 @@ func TestWorkspaceDelegationCeilingGetUsesWorkspaceScope(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), `"is_default": true`) || !strings.Contains(stdout.String(), `"max_authority_duration_seconds": 86400`) {
 		t.Fatalf("get output = %q", stdout.String())
+	}
+}
+
+func TestWorkspaceDelegationCeilingSelectionUsesCLIWorkspacePriority(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		flag     string
+		env      string
+		saved    string
+		wantName string
+	}{
+		{name: "explicit flag overrides environment", flag: "Main", env: "Other", wantName: "Main"},
+		{name: "environment selected", env: "Other", wantName: "Other"},
+		{name: "saved workspace selected", saved: "Other", wantName: "Other"},
+		{name: "organization default selected", wantName: "Main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+				if r.Path == "/api/v1/organizations/"+testProfileOrgID+"/workspaces" {
+					_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true},{"id":"44444444-4444-4444-4444-444444444444","name":"Other"}]`))
+					return
+				}
+				_, _ = w.Write([]byte(workspaceDelegationCeilingJSON))
+			})
+			fake.workspacesJSON = `[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true},{"id":"44444444-4444-4444-4444-444444444444","name":"Other"}]`
+			if tc.env != "" {
+				t.Setenv("KEI_WORKSPACE", tc.env)
+			}
+			if tc.saved != "" {
+				if err := saveCurrentWorkspace(keiWebURL(), tc.saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			args := []string{"--max-authority-duration-seconds", "7200"}
+			if tc.flag != "" {
+				args = append(args, "--workspace", tc.flag)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := runWorkspaceDelegationCeilingUpdate(args, &stdout, &stderr, http.DefaultClient, store); code != 0 {
+				t.Fatalf("update exit = %d, stderr=%s", code, stderr.String())
+			}
+			requests := fake.all()
+			if len(requests) != 1 || requests[0].Method != http.MethodPatch || !strings.Contains(requests[0].Path, "/workspaces/") {
+				t.Fatalf("requests = %#v", requests)
+			}
+			if tc.wantName == "Other" && !strings.Contains(requests[0].Path, "44444444-4444-4444-4444-444444444444") {
+				t.Fatalf("selected workspace path = %q", requests[0].Path)
+			}
+			if tc.wantName == "Main" && !strings.Contains(requests[0].Path, testWorkspaceID) {
+				t.Fatalf("selected workspace path = %q", requests[0].Path)
+			}
+		})
+	}
+}
+
+func TestWorkspaceDelegationCeilingMissingSelectionFailsClosed(t *testing.T) {
+	fake, store := newProfileConsole(t, failOnRequest(t))
+	fake.workspacesJSON = `[]`
+	var stdout, stderr bytes.Buffer
+	if code := runWorkspaceDelegationCeilingUpdate([]string{"--max-authority-duration-seconds", "7200"}, &stdout, &stderr, http.DefaultClient, store); code != 1 {
+		t.Fatalf("update exit = %d, want 1; stderr=%s", code, stderr.String())
+	}
+	if fake.count() != 0 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "no workspaces found") {
+		t.Fatalf("requests=%d stdout=%q stderr=%q", fake.count(), stdout.String(), stderr.String())
 	}
 }
 
@@ -86,6 +151,29 @@ func TestWorkspaceDelegationCeilingUpdateValidatesSecondsBeforeRequests(t *testi
 	}
 	if got, err := workspaceDelegationCeilingUpdateValue("9223372036"); err != nil || got != 9223372036 {
 		t.Fatalf("largest representable seconds = %d, %v", got, err)
+	}
+}
+
+func TestWorkspaceDelegationCeilingPatchFailureWarnsOutcomeMayBeUncertain(t *testing.T) {
+	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+				if r.Path == "/api/v1/organizations/"+testProfileOrgID+"/workspaces" {
+					_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main"}]`))
+					return
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"code":` + strconv.Itoa(status) + `,"reason":"ERROR","message":"request failed"}}`))
+			})
+			var stdout, stderr bytes.Buffer
+			code := runWorkspaceDelegationCeilingUpdate([]string{"--workspace", "Main", "--max-authority-duration-seconds", "7200"}, &stdout, &stderr, http.DefaultClient, store)
+			if code != 1 || !strings.Contains(stderr.String(), "PATCH may have succeeded") || !strings.Contains(stderr.String(), strconv.Itoa(status)) {
+				t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+			if fake.count() != 1 || stdout.Len() != 0 {
+				t.Fatalf("requests=%d stdout=%q", fake.count(), stdout.String())
+			}
+		})
 	}
 }
 
@@ -146,7 +234,7 @@ func TestWorkspaceDelegationCeilingHelpExplainsUnitsAndScope(t *testing.T) {
 		if !strings.Contains(help, "workspace name") {
 			t.Errorf("%s help omits workspace scope: %s", sub, help)
 		}
-		if sub == "update" && (!strings.Contains(help, "positive integer seconds") || !strings.Contains(help, "only to delegations issued after this update")) {
+		if sub == "update" && (!strings.Contains(help, "positive integer seconds") || !strings.Contains(help, "point-in-time authority snapshot")) {
 			t.Errorf("update help omits explicit and prospective duration semantics: %s", help)
 		}
 	}

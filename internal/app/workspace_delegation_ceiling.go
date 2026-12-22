@@ -65,7 +65,12 @@ func runWorkspaceDelegationCeilingGet(args []string, stdout, stderr io.Writer, c
 		fmt.Fprintln(stderr, "workspaces delegation-ceiling get takes no positional arguments")
 		return 2
 	}
-	session, ok := openOrgSession("workspaces delegation-ceiling get", workspaceSelection{value: *workspace}, stderr, client, store)
+	sel, err := selectWorkspace(*workspace, keiWebURL())
+	if err != nil {
+		fmt.Fprintf(stderr, "workspaces delegation-ceiling get: %v\n", err)
+		return 1
+	}
+	session, ok := openOrgSession("workspaces delegation-ceiling get", sel, stderr, client, store)
 	if !ok {
 		return 1
 	}
@@ -86,7 +91,7 @@ func runWorkspaceDelegationCeilingGet(args []string, stdout, stderr io.Writer, c
 func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("workspaces", "delegation-ceiling update", "Set the ceiling for newly issued delegations", stdout, stderr)
 	workspace := workspaceFlagHelp(lc.fs, "workspace name (default: the current or organization's default workspace)")
-	seconds := lc.fs.String(workspaceDelegationCeilingFlag, "", "positive integer seconds; applies only to delegations issued after this update")
+	seconds := lc.fs.String(workspaceDelegationCeilingFlag, "", "positive integer seconds; limits the point-in-time authority snapshot for new delegations")
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -103,7 +108,12 @@ func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: --%s %s\n", workspaceDelegationCeilingFlag, err)
 		return 2
 	}
-	session, ok := openOrgSession("workspaces delegation-ceiling update", workspaceSelection{value: *workspace}, stderr, client, store)
+	sel, err := selectWorkspace(*workspace, keiWebURL())
+	if err != nil {
+		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
+		return 1
+	}
+	session, ok := openOrgSession("workspaces delegation-ceiling update", sel, stderr, client, store)
 	if !ok {
 		return 1
 	}
@@ -114,6 +124,7 @@ func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer
 	_, payload, err := session.do(http.MethodPatch, workspaceDelegationCeilingPath(session), nil, request)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
+		fmt.Fprintln(stderr, "The PATCH may have succeeded despite this error; verify the current value with 'kei workspaces delegation-ceiling get' before retrying.")
 		return 1
 	}
 	ceiling, err := decodeWorkspaceDelegationCeiling(payload)
