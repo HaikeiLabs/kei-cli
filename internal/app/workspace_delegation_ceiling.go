@@ -70,6 +70,9 @@ func runWorkspaceDelegationCeilingGet(args []string, stdout, stderr io.Writer, c
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling get: %v\n", err)
 		return 1
 	}
+	if sel.fromIDEnv {
+		fmt.Fprintln(stderr, deprecationNote)
+	}
 	session, ok := openOrgSession("workspaces delegation-ceiling get", sel, stderr, client, store)
 	if !ok {
 		return 1
@@ -113,6 +116,9 @@ func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
 		return 1
 	}
+	if sel.fromIDEnv {
+		fmt.Fprintln(stderr, deprecationNote)
+	}
 	session, ok := openOrgSession("workspaces delegation-ceiling update", sel, stderr, client, store)
 	if !ok {
 		return 1
@@ -124,12 +130,13 @@ func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer
 	_, payload, err := session.do(http.MethodPatch, workspaceDelegationCeilingPath(session), nil, request)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
-		fmt.Fprintln(stderr, "The PATCH may have succeeded despite this error; verify the current value with 'kei workspaces delegation-ceiling get' before retrying.")
+		fmt.Fprintln(stderr, "The PATCH may have succeeded despite this error; verify the same workspace with 'kei workspaces delegation-ceiling get' before retrying.")
 		return 1
 	}
 	ceiling, err := decodeWorkspaceDelegationCeiling(payload)
 	if err != nil {
 		fmt.Fprintf(stderr, "workspaces delegation-ceiling update: %v\n", err)
+		fmt.Fprintln(stderr, "The PATCH may have succeeded despite this error; verify the same workspace with 'kei workspaces delegation-ceiling get' before retrying.")
 		return 1
 	}
 	writeWorkspaceDelegationCeiling(stdout, ceiling)

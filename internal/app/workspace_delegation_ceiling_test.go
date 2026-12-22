@@ -94,8 +94,8 @@ func TestWorkspaceDelegationCeilingSelectionUsesCLIWorkspacePriority(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if selection.fromIDEnv != tc.wantIDEnv {
-				t.Fatalf("deprecated ID selection marker = %v, want %v", selection.fromIDEnv, tc.wantIDEnv)
+			if selection.fromIDEnv != tc.wantIDEnv || strings.Contains(stderr.String(), deprecationNote) != tc.wantIDEnv {
+				t.Fatalf("deprecated ID marker = %v, stderr = %q, want warning %v", selection.fromIDEnv, stderr.String(), tc.wantIDEnv)
 			}
 		})
 	}
@@ -190,6 +190,18 @@ func TestWorkspaceDelegationCeilingPatchFailureWarnsOutcomeMayBeUncertain(t *tes
 				t.Fatalf("requests=%d stdout=%q", fake.count(), stdout.String())
 			}
 		})
+	}
+}
+
+func TestWorkspaceDelegationCeilingMalformedPatchResponseWarns(t *testing.T) {
+	fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"unexpected":true}`))
+	})
+	fake.workspacesJSON = `[{"id":"` + testWorkspaceID + `","name":"Main"}]`
+	var stdout, stderr bytes.Buffer
+	code := runWorkspaceDelegationCeilingUpdate([]string{"--workspace", "Main", "--max-authority-duration-seconds", "7200"}, &stdout, &stderr, http.DefaultClient, store)
+	if code != 1 || fake.count() != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "PATCH may have succeeded") {
+		t.Fatalf("exit=%d requests=%d stdout=%q stderr=%q", code, fake.count(), stdout.String(), stderr.String())
 	}
 }
 
