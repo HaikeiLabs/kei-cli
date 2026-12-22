@@ -1,326 +1,67 @@
 package app
 
 import (
-	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 
-	"github.com/HaikeiLabs/kei-cli/internal/harnesspaths"
+	"github.com/HaikeiLabs/kei-connector-runtime/transcripts"
 )
 
-// TranscriptDeps holds the injectable dependencies used by the transcript
-// locators. Tests substitute HomeDir, Cwd, CacheDir, RunCmd and ReadFile with
-// fixtures so no real home directory, harness binary, or config file is ever
-// touched.
+// TranscriptDeps holds the injectable dependencies used by feedback export.
 type TranscriptDeps struct {
 	HomeDir  string
 	Cwd      string
 	CacheDir string
-	// Getenv resolves an environment variable for harness config directories
-	// (CODEX_HOME, CLAUDE_CONFIG_DIR). Nil returns empty.
-	Getenv func(string) string
-	// RunCmd executes a harness command and returns its stdout.
-	RunCmd func(ctx context.Context, name string, args ...string) ([]byte, error)
-	// ReadFile reads a transcript file. The export path is the only place a
-	// transcript is read; it never reads the Kei config or the keychain.
-	// Tests inject a recording opener to prove the config path is never opened.
+	Getenv   func(string) string
+	RunCmd   func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// ReadFile is used only to read the located transcript for redaction. It
+	// never reads Kei config or keychain data.
 	ReadFile func(path string) ([]byte, error)
 }
 
-// TranscriptLocator locates a harness session transcript on disk.
-type TranscriptLocator interface {
-	// Kind returns the harness kind: claude, codex, or opencode.
-	Kind() string
-	// Locate returns the path to the transcript file for sessionID. When
-	// sessionID is empty it selects the most recent session for the current
-	// working directory. The returned path may be a temporary file (opencode).
-	Locate(ctx context.Context, sessionID string) (string, error)
+type TranscriptLocator = transcripts.Locator
+
+type feedbackTranscriptLocator struct {
+	transcripts.Locator
+	originalCwd string
+	locatorCwd  string
 }
 
-// newTranscriptLocator builds the locator for the given harness kind.
+func (l feedbackTranscriptLocator) Locate(ctx context.Context, sessionID string) (string, error) {
+	path, err := l.Locator.Locate(ctx, sessionID)
+	if err != nil && l.locatorCwd != l.originalCwd {
+		err = fmt.Errorf("%s", strings.ReplaceAll(err.Error(), l.locatorCwd, l.originalCwd))
+	}
+	return path, err
+}
+
+// newTranscriptLocator delegates all harness-specific discovery to the
+// runtime's public transcripts module. Claude Code historically replaces
+// underscores and dots as well as separators in encoded project paths; retain
+// that CLI behavior by normalizing only the path passed to the shared locator.
 func newTranscriptLocator(kind string, deps *TranscriptDeps) (TranscriptLocator, error) {
-	switch kind {
-	case "claude":
-		return claudeTranscriptLocator{deps: deps}, nil
-	case "codex":
-		return codexTranscriptLocator{deps: deps}, nil
-	case "opencode":
-		return opencodeTranscriptLocator{deps: deps}, nil
+	sharedDeps := transcripts.LocatorDeps{
+		HomeDir:  deps.HomeDir,
+		Cwd:      deps.Cwd,
+		CacheDir: deps.CacheDir,
+		Getenv:   deps.Getenv,
+		RunCmd:   deps.RunCmd,
 	}
-	return nil, fmt.Errorf("unknown harness %q (expected claude, codex, or opencode)", kind)
-}
-
-// claudeTranscriptLocator finds Claude Code transcripts under
-// ~/.claude/projects/<encoded cwd>/<session>.jsonl.
-type claudeTranscriptLocator struct {
-	deps *TranscriptDeps
-}
-
-func (claudeTranscriptLocator) Kind() string { return "claude" }
-
-// encodeClaudeProjectDir mirrors Claude Code's project-directory encoding:
-// every path separator, underscore, and dot becomes a dash (HAI-1443: a
-// project directory like /Users/x/code/iam_pedro is stored under
-// -Users-x-code-iam-pedro, so encoding only the separators misses it).
-func encodeClaudeProjectDir(dir string) string {
-	return strings.NewReplacer("/", "-", "_", "-", ".", "-").Replace(filepath.ToSlash(dir))
-}
-
-func (l claudeTranscriptLocator) Locate(ctx context.Context, sessionID string) (string, error) {
-	claudeHome := harnesspaths.ClaudeDir(l.deps.Getenv, l.deps.HomeDir)
-	projectDir := filepath.Join(claudeHome, "projects", encodeClaudeProjectDir(l.deps.Cwd))
-	if sessionID != "" {
-		path := filepath.Join(projectDir, sessionID+".jsonl")
-		if !fileExists(path) {
-			return "", fmt.Errorf("no Claude Code session %q for %s", sessionID, l.deps.Cwd)
-		}
-		return path, nil
+	if kind == "claude" {
+		sharedDeps.Cwd = strings.NewReplacer("_", "-", ".", "-").Replace(deps.Cwd)
 	}
-	entries, err := os.ReadDir(projectDir)
+	locator, err := transcripts.NewLocator(kind, sharedDeps)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return "", fmt.Errorf("no Claude Code sessions found for %s", l.deps.Cwd)
-		}
-		return "", fmt.Errorf("read Claude Code sessions for %s: %w", l.deps.Cwd, err)
+		return nil, err
 	}
-	var (
-		latest    string
-		latestMod time.Time
-		found     bool
-	)
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			continue
-		}
-		if !found || info.ModTime().After(latestMod) {
-			latest = filepath.Join(projectDir, entry.Name())
-			latestMod = info.ModTime()
-			found = true
-		}
-	}
-	if !found {
-		return "", fmt.Errorf("no Claude Code sessions found for %s", l.deps.Cwd)
-	}
-	return latest, nil
-}
-
-// codexTranscriptLocator finds Codex transcripts under ~/.codex/sessions at any
-// depth (rollout-*.jsonl) whose session meta cwd matches the current directory.
-type codexTranscriptLocator struct {
-	deps *TranscriptDeps
-}
-
-func (codexTranscriptLocator) Kind() string { return "codex" }
-
-func (l codexTranscriptLocator) Locate(ctx context.Context, sessionID string) (string, error) {
-	codexHome := harnesspaths.CodexDir(l.deps.Getenv, l.deps.HomeDir)
-	sessionsDir := filepath.Join(codexHome, "sessions")
-	var candidates []string
-	walkErr := filepath.WalkDir(sessionsDir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		name := d.Name()
-		if strings.HasPrefix(name, "rollout-") && strings.HasSuffix(name, ".jsonl") {
-			candidates = append(candidates, path)
-		}
-		return nil
-	})
-	if walkErr != nil && !os.IsNotExist(walkErr) {
-		return "", fmt.Errorf("list Codex sessions: %w", walkErr)
-	}
-	if len(candidates) == 0 {
-		return "", fmt.Errorf("no Codex sessions found for %s", l.deps.Cwd)
-	}
-	var (
-		best    string
-		bestMod time.Time
-		found   bool
-	)
-	for _, path := range candidates {
-		cwd, id, mod, ok := codexSessionMeta(path)
-		if !ok {
-			continue
-		}
-		if sessionID != "" {
-			if id != sessionID && !strings.Contains(filepath.Base(path), sessionID) {
-				continue
-			}
-		} else if cwd != l.deps.Cwd {
-			continue
-		}
-		if !found || mod.After(bestMod) {
-			best = path
-			bestMod = mod
-			found = true
-		}
-	}
-	if !found {
-		if sessionID != "" {
-			return "", fmt.Errorf("no Codex session %q for %s", sessionID, l.deps.Cwd)
-		}
-		return "", fmt.Errorf("no Codex session for %s", l.deps.Cwd)
-	}
-	return best, nil
-}
-
-// codexSessionMeta reads the first line of a rollout file and returns its cwd,
-// session id, and modification time. The meta may sit at the top level or be
-// nested under a "payload" object.
-func codexSessionMeta(path string) (cwd, sessionID string, mod time.Time, ok bool) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", "", time.Time{}, false
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return "", "", time.Time{}, false
-	}
-	line, err := bufio.NewReader(file).ReadString('\n')
-	if err != nil && err != io.EOF {
-		return "", "", time.Time{}, false
-	}
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return "", "", time.Time{}, false
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(line), &raw); err != nil {
-		return "", "", time.Time{}, false
-	}
-	source := raw
-	if payload, hasPayload := raw["payload"]; hasPayload {
-		var nested map[string]json.RawMessage
-		if err := json.Unmarshal(payload, &nested); err == nil {
-			source = nested
-		}
-	}
-	cwd = codexStringField(source, "cwd")
-	sessionID = firstNonEmpty(codexStringField(source, "id"), codexStringField(source, "session_id"))
-	return cwd, sessionID, info.ModTime(), true
-}
-
-func codexStringField(source map[string]json.RawMessage, key string) string {
-	raw, ok := source[key]
-	if !ok {
-		return ""
-	}
-	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return ""
-	}
-	return value
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-// opencodeTranscriptLocator exports an OpenCode session by running the
-// opencode binary. The export is written to a temporary file in the user cache.
-type opencodeTranscriptLocator struct {
-	deps *TranscriptDeps
-}
-
-func (opencodeTranscriptLocator) Kind() string { return "opencode" }
-
-type opencodeSession struct {
-	ID        string `json:"id"`
-	Directory string `json:"directory"`
-	Cwd       string `json:"cwd"`
-	Time      int64  `json:"time"`
-	CreatedAt string `json:"created_at"`
-}
-
-func (l opencodeTranscriptLocator) Locate(ctx context.Context, sessionID string) (string, error) {
-	if l.deps.RunCmd == nil {
-		return "", fmt.Errorf("opencode export requires the opencode binary")
-	}
-	if sessionID == "" {
-		sessionID = l.latestSessionForCwd(ctx)
-		if sessionID == "" {
-			return "", fmt.Errorf("no OpenCode session found for %s", l.deps.Cwd)
-		}
-	}
-	if err := os.MkdirAll(l.deps.CacheDir, 0o700); err != nil {
-		return "", fmt.Errorf("create export directory: %w", err)
-	}
-	out, err := l.deps.RunCmd(ctx, "opencode", "export", sessionID)
-	if err != nil {
-		return "", fmt.Errorf("opencode export %s: %w", sessionID, err)
-	}
-	path := filepath.Join(l.deps.CacheDir, "opencode-"+sessionID+".jsonl")
-	if err := os.WriteFile(path, out, 0o600); err != nil {
-		return "", fmt.Errorf("write opencode export: %w", err)
-	}
-	return path, nil
-}
-
-func (l opencodeTranscriptLocator) latestSessionForCwd(ctx context.Context) string {
-	out, err := l.deps.RunCmd(ctx, "opencode", "session", "list", "--format", "json")
-	if err != nil {
-		return ""
-	}
-	var sessions []opencodeSession
-	if err := json.Unmarshal(out, &sessions); err != nil {
-		return ""
-	}
-	var best *opencodeSession
-	for i := range sessions {
-		s := &sessions[i]
-		dir := s.Directory
-		if dir == "" {
-			dir = s.Cwd
-		}
-		if dir != l.deps.Cwd {
-			continue
-		}
-		if best == nil || opencodeSessionTime(s) > opencodeSessionTime(best) {
-			best = s
-		}
-	}
-	if best == nil {
-		return ""
-	}
-	return best.ID
-}
-
-func opencodeSessionTime(s *opencodeSession) int64 {
-	if s.Time != 0 {
-		return s.Time
-	}
-	if s.CreatedAt != "" {
-		if t, err := time.Parse(time.RFC3339, s.CreatedAt); err == nil {
-			return t.Unix()
-		}
-	}
-	return 0
+	return feedbackTranscriptLocator{Locator: locator, originalCwd: deps.Cwd, locatorCwd: sharedDeps.Cwd}, nil
 }
 
 // trimTranscriptTurns trims the transcript file at path in place, keeping the
