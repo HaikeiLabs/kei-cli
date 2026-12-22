@@ -206,7 +206,7 @@ func TestConnectorsCreateUnknownProviderStillRejected(t *testing.T) {
 			if code != 2 {
 				t.Fatalf("exit = %d stderr=%q, want 2", code, stderr)
 			}
-			want := "connectors create: --provider must be one of gmail, google_drive, linear, github, tito, skills_repo, http_api, postgres, mysql, mssql, snowflake\n"
+			want := "connectors create: --provider must be one of gmail, google_drive, linear, github, tito, notion, skills_repo, http_api, postgres, mysql, mssql, snowflake\n"
 			if stderr != want {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}
@@ -242,6 +242,36 @@ func TestConnectorsCreateExistingProvidersOutputUnchanged(t *testing.T) {
 			t.Fatalf("stdout = %q\nstderr = %q", stdout, stderr)
 		}
 	})
+	t.Run("notion integration token", func(t *testing.T) {
+		rt := newSecretConsole(t, "")
+		const token = "ntn_syntheticIntegrationToken0123456789"
+		code, stdout, stderr := runConnectorsWithoutDefaultAccess(t, rt.server, rt.store, token+"\n", "create", "--workspace", "Main", "--provider", "notion", "--name", "wiki")
+		if code != 0 {
+			t.Fatalf("exit = %d stderr=%s", code, stderr)
+		}
+		wantOut := "Notion internal integration token:: Organization: Acme Corp\nWorkspace: Main\nCreated connector wiki (notion, pending).\nConnector instance ID: " + testConnectorID + "\nWarning: nobody can connect until access is granted.\nSecret \"api_token\" sealed and queued for delivery (generation 1); the connector becomes connected when the runtime stores it.\n"
+		if stdout != wantOut || stderr != "" {
+			t.Fatalf("stdout = %q\nstderr = %q", stdout, stderr)
+		}
+		var create *consoleRequest
+		for i := range rt.requests {
+			if rt.requests[i].Method == http.MethodPost && rt.requests[i].Path == "/api/v1/data-connectors" {
+				create = &rt.requests[i]
+			}
+		}
+		if create == nil {
+			t.Fatal("no create request")
+		}
+		if create.Body["provider"] != "notion" || create.Body["credential_source"] != "opaque_ref" {
+			t.Fatalf("create body provider/credential_source = %v/%v, want notion/opaque_ref", create.Body["provider"], create.Body["credential_source"])
+		}
+		if strings.Contains(create.Raw, token) {
+			t.Fatal("the create body carries the integration token")
+		}
+		if rt.openedFields["api_token"] != token {
+			t.Fatalf("sealed api_token = %q, want the integration token", rt.openedFields["api_token"])
+		}
+	})
 	t.Run("linear per-user oauth", func(t *testing.T) {
 		_, server, store := newFakeConsole(t, createdResponse)
 		code, stdout, stderr := runConnectorsWithoutDefaultAccess(t, server, store, "", "create", "--workspace", "Main", "--provider", "linear", "--name", "issues")
@@ -256,7 +286,7 @@ func TestConnectorsCreateExistingProvidersOutputUnchanged(t *testing.T) {
 	t.Run("unknown provider before login is still a usage error", func(t *testing.T) {
 		_, server, store := newFakeConsole(t, failOnRequest(t))
 		code, _, stderr := runConnectors(t, server, store, "", "create", "--workspace", "Main", "--name", "x")
-		want := "connectors create: --provider must be one of gmail, google_drive, linear, github, tito, skills_repo, http_api\n"
+		want := "connectors create: --provider must be one of gmail, google_drive, linear, github, tito, notion, skills_repo, http_api\n"
 		if code != 2 || stderr != want {
 			t.Fatalf("exit = %d stderr = %q, want %q", code, stderr, want)
 		}
