@@ -13,8 +13,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 )
+
+// encodeClaudeProjectDir constructs fixture paths using Claude's on-disk
+// encoding; production locator behavior comes from the shared module adapter.
+func encodeClaudeProjectDir(dir string) string {
+	return strings.NewReplacer("/", "-", "_", "-", ".", "-").Replace(filepath.ToSlash(dir))
+}
 
 func writeFixture(t *testing.T, path, content string) {
 	t.Helper()
@@ -115,27 +120,14 @@ func TestRedactTranscriptNoSecretsLeavesContentUntouched(t *testing.T) {
 	}
 }
 
-func TestEncodeClaudeProjectDirReplacesSeparatorsUnderscoresAndDots(t *testing.T) {
-	// Claude Code encodes the project directory by replacing "/", "_" and
-	// "." with "-": ~/code/iam_pedro is stored as -Users-...-code-iam-pedro.
-	cases := map[string]string{
-		"/Users/x/code/iam_pedro": "-Users-x-code-iam-pedro",
-		"/home/user.name/my_dir":  "-home-user-name-my-dir",
-		"/plain/path":             "-plain-path",
-	}
-	for input, want := range cases {
-		if got := encodeClaudeProjectDir(input); got != want {
-			t.Fatalf("encodeClaudeProjectDir(%q) = %q, want %q", input, got, want)
-		}
-	}
-}
-
 func TestClaudeLocatorFindsUnderscoreProjectDir(t *testing.T) {
 	// HAI-1443: a project whose path contains "_" (or ".") is stored by
 	// Claude Code in a directory with those characters replaced by "-", so
 	// the locator must encode the same way.
 	home := t.TempDir()
 	cwd := "/Users/x/code/iam_pedro"
+	// Runtime locator encodes separators; the CLI adapter must preserve the
+	// established underscore/dot encoding used by Claude project directories.
 	dir := filepath.Join(home, ".claude", "projects", "-Users-x-code-iam-pedro")
 	writeFixture(t, filepath.Join(dir, "sess.jsonl"), `{"turn":"only"}`)
 	deps := &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: t.TempDir()}
@@ -145,6 +137,25 @@ func TestClaudeLocatorFindsUnderscoreProjectDir(t *testing.T) {
 	}
 	if filepath.Base(path) != "sess.jsonl" {
 		t.Fatalf("located %q, want sess.jsonl", path)
+	}
+	_, err = mustLocator(t, "claude", deps).Locate(context.Background(), "missing")
+	if err == nil || !strings.Contains(err.Error(), cwd) || strings.Contains(err.Error(), "/Users/x/code/iam-pedro") {
+		t.Fatalf("missing-session error = %v, want original cwd %q", err, cwd)
+	}
+}
+
+func TestClaudeLocatorFindsDotProjectDir(t *testing.T) {
+	home := t.TempDir()
+	cwd := "/Users/x/code/user.name"
+	path := filepath.Join(home, ".claude", "projects", "-Users-x-code-user-name", "sess.jsonl")
+	writeFixture(t, path, `{"turn":"only"}`)
+	locator := mustLocator(t, "claude", &TranscriptDeps{HomeDir: home, Cwd: cwd})
+	located, err := locator.Locate(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if located != path {
+		t.Fatalf("located %q, want %q", located, path)
 	}
 }
 
@@ -226,158 +237,6 @@ func TestTrimTranscriptTurnsNoChangeLeavesFile(t *testing.T) {
 	}
 	if string(got) != "turn-1\nturn-2\n" {
 		t.Fatalf("file = %q, want unchanged", got)
-	}
-}
-
-func TestClaudeLocatorSelectsLatestByCwd(t *testing.T) {
-	home := t.TempDir()
-	cwd := "/home/test/project"
-	dir := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd))
-	old := filepath.Join(dir, "old.jsonl")
-	new := filepath.Join(dir, "new.jsonl")
-	writeFixture(t, old, `{"old":true}`)
-	writeFixture(t, new, `{"new":true}`)
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(old, past, past); err != nil {
-		t.Fatal(err)
-	}
-	deps := &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: t.TempDir()}
-	path, err := mustLocator(t, "claude", deps).Locate(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(path) != "new.jsonl" {
-		t.Fatalf("located %q, want new.jsonl", path)
-	}
-}
-
-func TestClaudeLocatorBySession(t *testing.T) {
-	home := t.TempDir()
-	cwd := "/home/test/project"
-	dir := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd))
-	writeFixture(t, filepath.Join(dir, "sess-a.jsonl"), `{"a":true}`)
-	writeFixture(t, filepath.Join(dir, "sess-b.jsonl"), `{"b":true}`)
-	deps := &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: t.TempDir()}
-	path, err := mustLocator(t, "claude", deps).Locate(context.Background(), "sess-b")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(path) != "sess-b.jsonl" {
-		t.Fatalf("located %q, want sess-b.jsonl", path)
-	}
-}
-
-func TestClaudeLocatorMissing(t *testing.T) {
-	home := t.TempDir()
-	deps := &TranscriptDeps{HomeDir: home, Cwd: "/home/empty/project", CacheDir: t.TempDir()}
-	_, err := mustLocator(t, "claude", deps).Locate(context.Background(), "")
-	if err == nil || !strings.Contains(err.Error(), "no Claude Code sessions") {
-		t.Fatalf("err = %v, want a clear missing-sessions error", err)
-	}
-}
-
-func TestCodexLocatorSelectsByCwd(t *testing.T) {
-	home := t.TempDir()
-	cwd := "/home/test/project"
-	sessions := filepath.Join(home, ".codex", "sessions", "2026", "10", "08")
-	match := filepath.Join(sessions, "rollout-1.jsonl")
-	other := filepath.Join(sessions, "rollout-2.jsonl")
-	writeFixture(t, match, `{"type":"session_meta","payload":{"id":"s1","cwd":"`+cwd+`"}}`)
-	writeFixture(t, other, `{"type":"session_meta","payload":{"id":"s2","cwd":"/elsewhere"}}`)
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(other, past, past); err != nil {
-		t.Fatal(err)
-	}
-	deps := &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: t.TempDir()}
-	path, err := mustLocator(t, "codex", deps).Locate(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Base(path) != "rollout-1.jsonl" {
-		t.Fatalf("located %q, want rollout-1.jsonl", path)
-	}
-}
-
-func TestCodexLocatorMissing(t *testing.T) {
-	home := t.TempDir()
-	cwd := "/home/test/project"
-	sessions := filepath.Join(home, ".codex", "sessions", "2026", "10", "08")
-	writeFixture(t, filepath.Join(sessions, "rollout-1.jsonl"), `{"type":"session_meta","payload":{"id":"s1","cwd":"/elsewhere"}}`)
-	deps := &TranscriptDeps{HomeDir: home, Cwd: cwd, CacheDir: t.TempDir()}
-	_, err := mustLocator(t, "codex", deps).Locate(context.Background(), "")
-	if err == nil || !strings.Contains(err.Error(), "no Codex session") {
-		t.Fatalf("err = %v, want a clear missing-session error", err)
-	}
-}
-
-func TestOpenCodeLocatorBySession(t *testing.T) {
-	cache := t.TempDir()
-	var calls []string
-	runCmd := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if name != "opencode" {
-			t.Fatalf("name = %q", name)
-		}
-		calls = append(calls, strings.Join(args, " "))
-		if args[0] == "export" {
-			return []byte(`{"message":"opencode session"}`), nil
-		}
-		return nil, nil
-	}
-	deps := &TranscriptDeps{HomeDir: t.TempDir(), Cwd: "/home/test/project", CacheDir: cache, RunCmd: runCmd}
-	path, err := mustLocator(t, "opencode", deps).Locate(context.Background(), "sess-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(calls) != 1 || calls[0] != "export sess-1" {
-		t.Fatalf("calls = %v", calls)
-	}
-	if !strings.HasPrefix(path, cache) {
-		t.Fatalf("path %q not in cache dir", path)
-	}
-	content, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(content) != `{"message":"opencode session"}` {
-		t.Fatalf("content = %q", content)
-	}
-}
-
-func TestOpenCodeLocatorLatestForCwd(t *testing.T) {
-	cwd := "/home/test/project"
-	runCmd := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		switch args[0] {
-		case "session":
-			return []byte(`[{"id":"old","directory":"` + cwd + `","time":100},{"id":"new","directory":"` + cwd + `","time":200},{"id":"other","directory":"/elsewhere","time":300}]`), nil
-		case "export":
-			if args[1] != "new" {
-				t.Fatalf("exported %q, want new", args[1])
-			}
-			return []byte(`{"message":"new session"}`), nil
-		}
-		return nil, nil
-	}
-	deps := &TranscriptDeps{HomeDir: t.TempDir(), Cwd: cwd, CacheDir: t.TempDir(), RunCmd: runCmd}
-	path, err := mustLocator(t, "opencode", deps).Locate(context.Background(), "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(path, "opencode-new") {
-		t.Fatalf("path = %q, want opencode-new", path)
-	}
-}
-
-func TestOpenCodeLocatorMissing(t *testing.T) {
-	runCmd := func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		if args[0] == "session" {
-			return []byte(`[{"id":"other","directory":"/elsewhere","time":300}]`), nil
-		}
-		return nil, nil
-	}
-	deps := &TranscriptDeps{HomeDir: t.TempDir(), Cwd: "/home/test/project", CacheDir: t.TempDir(), RunCmd: runCmd}
-	_, err := mustLocator(t, "opencode", deps).Locate(context.Background(), "")
-	if err == nil || !strings.Contains(err.Error(), "no OpenCode session") {
-		t.Fatalf("err = %v, want a clear missing-session error", err)
 	}
 }
 
@@ -849,135 +708,6 @@ func TestRuntimeTokenLeakWarning(t *testing.T) {
 		if strings.Contains(out, "kh_live_99999888887777766666") {
 			t.Fatalf("token value leaked into output:\n%s", out)
 		}
-	}
-}
-
-func TestCodexTranscriptLocatorCODEX_HOME(t *testing.T) {
-	// Create a codex sessions dir under a custom CODEX_HOME.
-	codexHome := t.TempDir()
-	sessionsDir := filepath.Join(codexHome, "sessions")
-	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sessionContent := `{"cwd":"/home/test/project","id":"sess-001"}` + "\n"
-	if err := os.WriteFile(filepath.Join(sessionsDir, "rollout-001.jsonl"), []byte(sessionContent), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// HOME is set to a DIFFERENT directory to prove the override works.
-	otherHome := t.TempDir()
-
-	deps := &TranscriptDeps{
-		HomeDir: otherHome,
-		Cwd:     "/home/test/project",
-		Getenv: func(key string) string {
-			if key == "CODEX_HOME" {
-				return codexHome
-			}
-			return ""
-		},
-	}
-	loc := mustLocator(t, "codex", deps)
-	path, err := loc.Locate(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Locate error: %v", err)
-	}
-	want := filepath.Join(codexHome, "sessions", "rollout-001.jsonl")
-	if path != want {
-		t.Fatalf("Locate = %q, want %q", path, want)
-	}
-}
-
-func TestClaudeTranscriptLocatorCLAUDE_CONFIG_DIR(t *testing.T) {
-	// Create a claude session under a custom CLAUDE_CONFIG_DIR.
-	claudeHome := t.TempDir()
-	cwd := "/home/test/project"
-	projectDir := filepath.Join(claudeHome, "projects", encodeClaudeProjectDir(cwd))
-	if err := os.MkdirAll(projectDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "sess.jsonl"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	// HOME is set to a DIFFERENT directory to prove the override works.
-	otherHome := t.TempDir()
-
-	deps := &TranscriptDeps{
-		HomeDir: otherHome,
-		Cwd:     cwd,
-		Getenv: func(key string) string {
-			if key == "CLAUDE_CONFIG_DIR" {
-				return claudeHome
-			}
-			return ""
-		},
-	}
-	loc := mustLocator(t, "claude", deps)
-	path, err := loc.Locate(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Locate error: %v", err)
-	}
-	want := filepath.Join(claudeHome, "projects", encodeClaudeProjectDir(cwd), "sess.jsonl")
-	if path != want {
-		t.Fatalf("Locate = %q, want %q", path, want)
-	}
-}
-
-func TestClaudeTranscriptLocatorNoConfigDirUsesDefault(t *testing.T) {
-	// Without CLAUDE_CONFIG_DIR, the locator should look under
-	// deps.HomeDir/.claude.
-	home := t.TempDir()
-	cwd := "/home/test/project"
-	projectDir := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd))
-	if err := os.MkdirAll(projectDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(projectDir, "sess.jsonl"), []byte("{}"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	deps := &TranscriptDeps{
-		HomeDir: home,
-		Cwd:     cwd,
-		Getenv:  nil, // No env override; should default to ~/.claude
-	}
-	loc := mustLocator(t, "claude", deps)
-	path, err := loc.Locate(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Locate error: %v", err)
-	}
-	want := filepath.Join(home, ".claude", "projects", encodeClaudeProjectDir(cwd), "sess.jsonl")
-	if path != want {
-		t.Fatalf("Locate = %q, want %q", path, want)
-	}
-}
-
-func TestCodexTranscriptLocatorNoCodexHomeUsesDefault(t *testing.T) {
-	// Without CODEX_HOME, the locator should look under deps.HomeDir/.codex.
-	home := t.TempDir()
-	sessionsDir := filepath.Join(home, ".codex", "sessions")
-	if err := os.MkdirAll(sessionsDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	sessionContent := `{"cwd":"/home/test/project","id":"sess-001"}` + "\n"
-	if err := os.WriteFile(filepath.Join(sessionsDir, "rollout-001.jsonl"), []byte(sessionContent), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	deps := &TranscriptDeps{
-		HomeDir: home,
-		Cwd:     "/home/test/project",
-		Getenv:  nil, // No env override; should default to ~/.codex
-	}
-	loc := mustLocator(t, "codex", deps)
-	path, err := loc.Locate(context.Background(), "")
-	if err != nil {
-		t.Fatalf("Locate error: %v", err)
-	}
-	want := filepath.Join(home, ".codex", "sessions", "rollout-001.jsonl")
-	if path != want {
-		t.Fatalf("Locate = %q, want %q", path, want)
 	}
 }
 
