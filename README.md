@@ -427,6 +427,22 @@ kei workspaces members add e2e ada@example.com
 kei workspaces members add e2e 55555555-5555-5555-5555-555555555555 --role admin --yes
 ```
 
+Read or set a workspace's delegation authority ceiling. The catalog requires
+an organization owner or admin. `get` shows the effective ceiling; `update`
+sets a positive integer number of seconds and sends an exact PATCH update mask.
+The default is 86400 seconds (24 hours). A change limits only delegations
+issued after the update; it does not enable delegation or change existing
+handoffs or sessions. `--workspace` accepts a workspace name. If omitted, the
+CLI uses the current workspace or the organization's default workspace:
+
+```sh
+kei workspaces delegation-ceiling get --workspace e2e
+kei workspaces delegation-ceiling update --workspace e2e --max-authority-duration-seconds 7200
+```
+
+The CLI rejects zero, negative, fractional, duration-suffixed, and values too
+large to represent as a Go `time.Duration` before making an API request.
+
 Rename a workspace. WORKSPACE is a name or an ID; the catalog route only
 updates the name, and a saved current-workspace entry naming the old name is
 refreshed:
