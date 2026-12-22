@@ -265,6 +265,19 @@ var modelProfilesGroup = commandGroup{
 	},
 }
 
+// usageModelProfiles holds the kei help entries for the kei model-profiles
+// subcommands in this file.
+var usageModelProfiles = []usageEntry{
+	registerUsage(usageAreaOther, 10, "kei model-profiles list [--workspace WORKSPACE] [--json]", "list model profiles"),
+	registerUsage(usageAreaOther, 20, "kei model-profiles get|create|update|delete|set-default [--workspace WORKSPACE]", "manage model profiles (PROFILE is an ID or name; API keys are read from stdin)"),
+	registerUsage(usageAreaOther, 30, "kei model-profiles assign PROFILE --workspace WORKSPACE --agent AGENT_ID", "assign a model profile to an agent"),
+	registerUsage(usageAreaOther, 40, "kei model-profiles assignment --workspace WORKSPACE --agent AGENT_ID [--json]", "show an agent's model profile assignment"),
+	registerUsage(usageAreaOther, 50, "kei model-profiles unassign PROFILE --workspace WORKSPACE --agent AGENT_ID", "remove an agent's model profile assignment"),
+	registerUsage(usageAreaOther, 60, "kei model-profiles set-agent-default PROFILE --workspace WORKSPACE --agent AGENT_ID", "set an agent's default model profile"),
+	registerUsage(usageAreaOther, 70, "kei model-profiles readiness PROFILE --workspace WORKSPACE", "check a profile's credential readiness"),
+	registerUsage(usageAreaOther, 80, "kei model-profiles test --endpoint URL | test PROFILE [--workspace WORKSPACE]", "validates the endpoint like the console; no provider call"),
+}
+
 func runModelProfilesCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := modelProfilesGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -325,9 +338,8 @@ type orgSession struct {
 }
 
 // openOrgSession loads the CLI token, reads its organization, and resolves
-// the selected workspace (a name, or a UUID from the deprecated
-// KEI_WORKSPACE_ID) when one is given. An empty selection stays
-// organization-level.
+// the selected workspace by name or ID when one is given. An empty selection
+// stays organization-level.
 func openOrgSession(command string, sel workspaceSelection, stderr io.Writer, client *http.Client, store credentialStore) (*orgSession, bool) {
 	baseURL, token, ok := loadCLIWebTokenAndBaseURL(store, stderr)
 	if !ok {
@@ -401,7 +413,7 @@ func (s *orgSession) do(method, path string, query url.Values, body any) (int, [
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	status, payload, err := doRequest(s.client, req, 4<<20)
+	status, payload, err := doRequest(s.client, req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -580,7 +592,7 @@ func runModelProfilesList(args []string, stdout, stderr io.Writer, client *http.
 		if p.CredentialSource == "reference" && p.SecretRef != "" {
 			secret = p.SecretRef
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.DisplayName, p.ProfileID, p.DefaultModel, p.AuthType, source, p.Status, defaultProfile, p.Endpoint, secret)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.DisplayName, p.ProfileID, p.DefaultModel, p.AuthType, source, p.Status, defaultProfile, p.Endpoint, secret)
 	}
 	_ = table.Flush()
 	return 0

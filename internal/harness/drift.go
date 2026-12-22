@@ -19,6 +19,7 @@ const (
 	DriftDetected    = "drift"
 	DriftNotSynced   = "not_synced"
 	DriftUnsupported = "unsupported"
+	DriftError       = "error"
 )
 
 // DriftEntry is one Kei-managed native entry. It carries the rendered entry
@@ -34,6 +35,7 @@ type DriftEntry struct {
 type Drift struct {
 	Kind   string `json:"kind"`
 	Status string `json:"status"`
+	Error  string `json:"error,omitempty"`
 	// SyncedBundleVersion is the bundle the last sync rendered (0 when the
 	// harness was never synced).
 	SyncedBundleVersion int64 `json:"synced_bundle_version"`
@@ -51,7 +53,9 @@ type Drift struct {
 }
 
 // Drifted reports whether a sync would change the native store.
-func (d Drift) Drifted() bool { return d.Status == DriftDetected }
+func (d Drift) Drifted() bool {
+	return d.Status == DriftDetected || d.Status == DriftError
+}
 
 // DriftChecker is implemented by a harness that can compare its own native
 // store with a render. File harnesses are checked without it.
@@ -104,6 +108,9 @@ func checkFileDrift(f fileHarness, env Env, r Rendered) (Drift, error) {
 			return drift, err
 		}
 		record, synced := ledger.Files[path]
+		if f.Kind() == "opencode" && (!synced || (ledger.ActiveConfig != "" && !isOpenCodePlugin(path) && ledger.ActiveConfig != path)) {
+			drift.AlteredFiles = append(drift.AlteredFiles, path)
+		}
 		if synced && f.ownsFile(path) {
 			digest := sha256.Sum256(cfg)
 			if cfg == nil || hex.EncodeToString(digest[:]) != record.Hash {
@@ -111,6 +118,9 @@ func checkFileDrift(f fileHarness, env Env, r Rendered) (Drift, error) {
 			}
 		}
 		missingAllows, missingDenies := f.missingEntries(path, cfg, record.AllowEntries, record.DenyEntries)
+		if f.Kind() == "opencode" {
+			missingAllows, missingDenies = openCodeMissingEntries(path, cfg, record.AllowEntries, record.DenyEntries, true)
+		}
 		missing := map[string]bool{}
 		for _, e := range missingAllows {
 			missing["allow\x00"+e] = true
@@ -245,11 +255,18 @@ func (r DriftReport) WriteText(w io.Writer) {
 	}
 	for _, d := range r.Harnesses {
 		switch d.Status {
+		case DriftError:
+			fmt.Fprintf(w, "%s: check failed: %s\n", d.Kind, d.Error)
+			continue
 		case DriftNotSynced:
 			fmt.Fprintf(w, "%s: not synced yet\n", d.Kind)
 			continue
 		case DriftUnsupported:
-			fmt.Fprintf(w, "%s: drift check not supported\n", d.Kind)
+			if d.Kind == "cursor" {
+				fmt.Fprintln(w, "cursor: not supported for these policies")
+			} else {
+				fmt.Fprintf(w, "%s: drift check not supported\n", d.Kind)
+			}
 			continue
 		case DriftInSync:
 			fmt.Fprintf(w, "%s: in sync with bundle %d\n", d.Kind, r.Bundle.Version)

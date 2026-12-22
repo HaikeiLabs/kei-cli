@@ -28,10 +28,17 @@ func (r *repeatedFlag) Set(value string) error {
 var agentsGroup = commandGroup{
 	name: "agents",
 	commands: []groupCommand{
+		{name: "list", summary: "List agents"},
+		{name: "create", summary: "Create an agent"},
+		{name: "get", summary: "Show an agent"},
+		{name: "update", summary: "Update an agent's name or description"},
 		{name: "move", summary: "Move an agent to another workspace"},
 		{name: "delete", summary: "Delete an agent"},
 	},
 }
+
+// usageAgentsMove is the kei help entry for kei agents move.
+var usageAgentsMove = registerUsage(usageAreaWorkspaces, 80, "kei agents move AGENT --to-workspace WORKSPACE [--group NAME=move|copy|leave]... [--installation ID=move_all|detach]... [--dry-run] [--yes] [--json]", "move an agent to another workspace")
 
 func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := agentsGroup.dispatch(args, stdout, stderr)
@@ -39,6 +46,14 @@ func runAgentsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 		return code
 	}
 	switch sub {
+	case "list":
+		return runAgentList(rest, stdout, stderr, client, store)
+	case "create":
+		return runAgentCreate(rest, stdout, stderr, stdin, client, store)
+	case "get":
+		return runAgentGet(rest, stdout, stderr, client, store)
+	case "update":
+		return runAgentUpdate(rest, stdout, stderr, client, store)
 	case "move":
 		return runAgentMove(rest, stdout, stderr, stdin, client, store)
 	case "delete":
@@ -194,7 +209,7 @@ func printAgentMoveNextSteps(w io.Writer, payload []byte) {
 		if installation.Name != "" {
 			label += " (" + installation.Name + ")"
 		}
-		fmt.Fprintf(w, "  - Installation %s: run `kei-proxy policy sync --force`.\n", label)
+		safeFprintf(w, "  - Installation %s: run `kei-proxy policy sync --force`.\n", label)
 	}
 	fmt.Fprintln(w, "The running kei-proxy re-resolves its identity on the next authorization.")
 	printAgentMoveProfileFollowUp(w, payload)
@@ -328,7 +343,7 @@ func printAgentMoveProfileFollowUp(w io.Writer, payload []byte) {
 	if assignment.Action != "drop" {
 		fmt.Fprint(w, "The move is blocked by default; retry with --model-profile drop. ")
 	}
-	fmt.Fprintf(w, "Model profile follow-up: recreate %s in the destination workspace %s, assign it to agent %s with `kei model-profiles create --workspace %s --display-name %q ... --agent %s` (API keys are read from stdin), then restart the runtime.\n", name, plan.DestinationWorkspace.ID, plan.Agent.ID, plan.DestinationWorkspace.ID, assignment.Name, plan.Agent.ID)
+	safeFprintf(w, "Model profile follow-up: recreate %s in the destination workspace %s, assign it to agent %s with `kei model-profiles create --workspace %s --display-name %q ... --agent %s` (API keys are read from stdin), then restart the runtime.\n", name, plan.DestinationWorkspace.ID, plan.Agent.ID, plan.DestinationWorkspace.ID, assignment.Name, plan.Agent.ID)
 }
 
 func printAgentMoveBlockers(w io.Writer, payload []byte) {
@@ -358,7 +373,7 @@ func printAgentMoveBlockers(w io.Writer, payload []byte) {
 		if resource != "" {
 			line += " (" + resource + ")"
 		}
-		fmt.Fprintln(w, line+agentMoveBlockerResolution(reason))
+		safeFprintln(w, line+agentMoveBlockerResolution(reason))
 	}
 }
 

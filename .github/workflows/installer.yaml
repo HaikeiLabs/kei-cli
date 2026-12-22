@@ -59,7 +59,7 @@ jobs:
     outputs:
       version: ${{ steps.pin.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read KEI_PROXY_VERSION pin
         id: pin
@@ -90,7 +90,7 @@ jobs:
       EXPECTED_ARCH: ${{ matrix.arch }}
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run installer and assert
         run: |
@@ -166,7 +166,7 @@ jobs:
       EXPECTED_ARCH: ${{ matrix.arch }}
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run installer and assert
         run: |
@@ -231,7 +231,7 @@ jobs:
       EXPECTED_ARCH: x86_64
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run installer and assert (alpine container)
         run: |
@@ -309,7 +309,7 @@ jobs:
       VERSION: ${{ needs.resolve-version.outputs.version }}
       PROXY_VERSION: ${{ needs.resolve-proxy-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Test --proxy-only and --uninstall
         run: |
@@ -408,7 +408,7 @@ jobs:
       VERSION: ${{ needs.resolve-version.outputs.version }}
       PROXY_VERSION: ${{ needs.resolve-proxy-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Test --proxy-only and --uninstall
         run: |
@@ -500,7 +500,7 @@ jobs:
       VERSION: ${{ needs.resolve-version.outputs.version }}
       PROXY_VERSION: ${{ needs.resolve-proxy-version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Test --proxy-only and --uninstall (alpine container)
         run: |

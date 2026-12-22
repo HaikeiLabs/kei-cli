@@ -14,6 +14,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// usageBotUpdate is the kei help entry for kei bot update.
+var usageBotUpdate = registerUsage(usageAreaRuntimes, 140, "kei bot update --installation ID --name NAME", "rename a runtime installation")
+
 func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	flags := flag.NewFlagSet("bot update", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -82,7 +85,7 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
-	status, response, err := doRequest(client, req, 16<<10)
+	status, response, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot update: request: %v\n", err)
 		return 1
@@ -107,7 +110,7 @@ func runBotUpdateCommand(args []string, stdout, stderr io.Writer, client *http.C
 	default:
 		fmt.Fprintf(stderr, "bot update returned %d", status)
 		if len(response) > 0 {
-			fmt.Fprintf(stderr, ": %s", strings.TrimSpace(string(response)))
+			fmt.Fprintf(stderr, ": %s", terminalSafe(strings.TrimSpace(string(response))))
 		}
 		fmt.Fprintln(stderr)
 	}

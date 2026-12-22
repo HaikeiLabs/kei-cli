@@ -10,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
-	"unicode"
 
 	"github.com/google/uuid"
 )
@@ -51,6 +50,10 @@ var connectorsManifestsGroup = commandGroup{
 
 // runConnectorsManifests serves kei connectors manifests (alias tools):
 // list and show a connector's tool manifests, and approve one.
+// usageConnectorsManifests is the kei help entry for kei connectors
+// manifests.
+var usageConnectorsManifests = registerUsage(usageAreaConnectors, 50, "kei connectors manifests list|show CONNECTOR [MANIFEST_ID] --workspace WORKSPACE [--json] | approve CONNECTOR MANIFEST_ID --workspace WORKSPACE [--yes]", "review and approve connector tool manifests (alias: tools)")
+
 func runConnectorsManifests(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := connectorsManifestsGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -89,17 +92,13 @@ func parseManifestLeaf(lc leafCommand, args []string, allowManifest bool) (conne
 	}
 	if len(positional) == 0 || len(positional) > max {
 		if allowManifest {
-			fmt.Fprintf(lc.stderr, "%s: takes a connector ID and an optional manifest ID\n", lc)
+			fmt.Fprintf(lc.stderr, "%s: takes a connector name or ID and an optional manifest ID\n", lc)
 		} else {
-			fmt.Fprintf(lc.stderr, "%s: takes one connector ID\n", lc)
+			fmt.Fprintf(lc.stderr, "%s: takes one connector name or ID\n", lc)
 		}
 		return "", "", 2, false
 	}
 	connectorID = positional[0]
-	if _, err := uuid.Parse(connectorID); err != nil {
-		fmt.Fprintf(lc.stderr, "%s: connector ID must be a UUID: %v\n", lc, err)
-		return "", "", 2, false
-	}
 	if len(positional) == 2 {
 		manifestID = positional[1]
 		if _, err := uuid.Parse(manifestID); err != nil {
@@ -111,7 +110,7 @@ func parseManifestLeaf(lc leafCommand, args []string, allowManifest bool) (conne
 }
 
 func runConnectorsManifestsList(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("connectors", "manifests list", "List connector tool manifests", stdout, stderr).WithArgs("CONNECTOR_ID")
+	lc := newCommandFlags("connectors", "manifests list", "List connector tool manifests", stdout, stderr).WithArgs("CONNECTOR")
 	workspace := workspaceFlag(lc.fs)
 	jsonOutput := lc.fs.Bool("json", false, "output as JSON")
 	connectorID, _, rc, ok := parseManifestLeaf(lc, args, false)
@@ -124,6 +123,9 @@ func runConnectorsManifestsList(args []string, stdout, stderr io.Writer, client 
 	}
 	session, ok := openConnectorSession("manifests list", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if connectorID, ok = resolveConnectorArg("manifests list", session, connectorID, stderr); !ok {
 		return 1
 	}
 	payload, manifests, err := session.toolManifests(connectorID)
@@ -142,14 +144,14 @@ func runConnectorsManifestsList(args []string, stdout, stderr io.Writer, client 
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tSTATUS\tTOOLS\tSUBMITTED\tAPPROVED\tHASH")
 	for _, m := range manifests {
-		fmt.Fprintf(table, "%s\t%s\t%d\t%s\t%s\t%s\n", m.ID, m.Status, len(m.Tools), orDash(m.SubmittedAt), orDash(m.ApprovedAt), m.ManifestHash)
+		safeFprintf(table, "%s\t%s\t%d\t%s\t%s\t%s\n", m.ID, m.Status, len(m.Tools), orDash(m.SubmittedAt), orDash(m.ApprovedAt), m.ManifestHash)
 	}
 	_ = table.Flush()
 	return 0
 }
 
 func runConnectorsManifestsShow(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("connectors", "manifests show", "Show a connector tool manifest", stdout, stderr).WithArgs("CONNECTOR_ID [MANIFEST_ID]")
+	lc := newCommandFlags("connectors", "manifests show", "Show a connector tool manifest", stdout, stderr).WithArgs("CONNECTOR [MANIFEST_ID]")
 	workspace := workspaceFlag(lc.fs)
 	jsonOutput := lc.fs.Bool("json", false, "output as JSON")
 	connectorID, manifestID, rc, ok := parseManifestLeaf(lc, args, true)
@@ -162,6 +164,9 @@ func runConnectorsManifestsShow(args []string, stdout, stderr io.Writer, client 
 	}
 	session, ok := openConnectorSession("manifests show", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if connectorID, ok = resolveConnectorArg("manifests show", session, connectorID, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {
@@ -220,13 +225,13 @@ func printManifestChanges(w io.Writer, candidate toolManifest, all []toolManifes
 		fmt.Fprintln(w, "No manifest is approved yet: every tool above is new.")
 		return
 	}
-	fmt.Fprintf(w, "Changes since the approved manifest %s:\n", approved.ID)
+	safeFprintf(w, "Changes since the approved manifest %s:\n", approved.ID)
 	changes := manifestChanges(approved, candidate)
 	if len(changes) == 0 {
 		fmt.Fprintln(w, "  (none)")
 	}
 	for _, line := range changes {
-		fmt.Fprintf(w, "  %s\n", line)
+		safeFprintf(w, "  %s\n", line)
 	}
 }
 
@@ -235,7 +240,7 @@ func printManifestChanges(w io.Writer, candidate toolManifest, all []toolManifes
 // manifest and its changes first and needs confirmation (--yes, or y at a
 // terminal). The console requires an organization administrator.
 func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
-	lc := newCommandFlags("connectors", "manifests approve", "Approve a connector tool manifest", stdout, stderr).WithArgs("CONNECTOR_ID [MANIFEST_ID]")
+	lc := newCommandFlags("connectors", "manifests approve", "Approve a connector tool manifest", stdout, stderr).WithArgs("CONNECTOR [MANIFEST_ID]")
 	workspace := workspaceFlag(lc.fs)
 	yes := lc.fs.Bool("yes", false, "approve without prompting")
 	connectorID, manifestID, rc, ok := parseManifestLeaf(lc, args, true)
@@ -243,7 +248,7 @@ func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdi
 		return rc
 	}
 	if manifestID == "" {
-		fmt.Fprintf(stderr, "%s: takes a connector ID and the ID of the manifest to approve\n", lc)
+		fmt.Fprintf(stderr, "%s: takes a connector name or ID and the ID of the manifest to approve\n", lc)
 		return 2
 	}
 	ws, ok := requireConnectorWorkspace("manifests approve", *workspace, stderr)
@@ -252,6 +257,9 @@ func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdi
 	}
 	session, ok := openConnectorSession("manifests approve", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if connectorID, ok = resolveConnectorArg("manifests approve", session, connectorID, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {
@@ -268,7 +276,7 @@ func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdi
 		return fail(fmt.Errorf("decode response: %w", err))
 	}
 	if candidate.Status == manifestStatusApproved {
-		fmt.Fprintf(stdout, "Manifest %s is already approved.\n", candidate.ID)
+		safeFprintf(stdout, "Manifest %s is already approved.\n", candidate.ID)
 		return 0
 	}
 	_, all, err := session.toolManifests(connectorID)
@@ -288,7 +296,7 @@ func runConnectorsManifestsApprove(args []string, stdout, stderr io.Writer, stdi
 	if err := json.Unmarshal(payload, &approved); err != nil {
 		return fail(fmt.Errorf("decode response: %w", err))
 	}
-	fmt.Fprintf(stdout, "Approved manifest %s (%d tools).\n", approved.ID, len(approved.Tools))
+	safeFprintf(stdout, "Approved manifest %s (%d tools).\n", approved.ID, len(approved.Tools))
 	return 0
 }
 
@@ -360,9 +368,9 @@ func manifestStatusColumn(manifests []toolManifest) string {
 }
 
 func printToolManifest(w io.Writer, m toolManifest) {
-	fmt.Fprintf(w, "Manifest:    %s\nStatus:      %s\nHash:        %s\nSubmitted:   %s\n", m.ID, m.Status, m.ManifestHash, orDash(m.SubmittedAt))
+	safeFprintf(w, "Manifest:    %s\nStatus:      %s\nHash:        %s\nSubmitted:   %s\n", m.ID, m.Status, m.ManifestHash, orDash(m.SubmittedAt))
 	if m.ApprovedAt != "" {
-		fmt.Fprintf(w, "Approved:    %s by %s\n", m.ApprovedAt, orDash(m.ApprovedBy))
+		safeFprintf(w, "Approved:    %s by %s\n", m.ApprovedAt, orDash(m.ApprovedBy))
 	}
 	fmt.Fprintf(w, "Tools (%d):\n", len(m.Tools))
 	table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
@@ -424,16 +432,4 @@ func sameJSON(a, b json.RawMessage) bool {
 	ax, _ := json.Marshal(x)
 	by, _ := json.Marshal(y)
 	return bytes.Equal(ax, by)
-}
-
-// terminalSafe makes upstream text (tool names and descriptions come from
-// the MCP server) safe to print: control characters, including escape
-// sequences' ESC and line breaks, become spaces.
-func terminalSafe(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			return ' '
-		}
-		return r
-	}, s)
 }

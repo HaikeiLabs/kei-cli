@@ -10,6 +10,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// usageBotDelete is the kei help entry for kei bot delete.
+var usageBotDelete = registerUsage(usageAreaRuntimes, 150, "kei bot delete INSTALLATION --yes", "delete a runtime installation")
+
 func runBotDeleteCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "delete", "Delete a runtime installation", stdout, stderr).WithArgs("INSTALLATION")
 	yes := yesFlag(lc.fs)
@@ -45,7 +48,7 @@ func runBotDeleteCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		fmt.Fprintf(stderr, "bot delete: request: %v\n", err)
 		return 1

@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,21 +16,23 @@ import (
 // syncLedger records what one sync wrote, so the next sync, an expiry, or a
 // removal touches only Kei-managed entries.
 type syncLedger struct {
-	HarnessID string                `json:"harness_id"`
-	Kind      string                `json:"kind"`
-	Bundle    int64                 `json:"bundle_version"`
-	Digest    string                `json:"bundle_digest"`
-	NotAfter  time.Time             `json:"not_after"`
-	Files     map[string]fileLedger `json:"files"`
-	MCP       *mcpLedger            `json:"mcp_servers,omitempty"`
+	HarnessID    string                `json:"harness_id"`
+	Kind         string                `json:"kind"`
+	Bundle       int64                 `json:"bundle_version"`
+	Digest       string                `json:"bundle_digest"`
+	NotAfter     time.Time             `json:"not_after"`
+	Files        map[string]fileLedger `json:"files"`
+	ActiveConfig string                `json:"active_config,omitempty"`
+	MCP          *mcpLedger            `json:"mcp_servers,omitempty"`
 	// Skills are the Kei-managed skill copies, keyed by install path.
 	Skills map[string]skillLedger `json:"skills,omitempty"`
 }
 type fileLedger struct {
-	Hash         string   `json:"hash"`
-	Content      []byte   `json:"content"`
-	AllowEntries []string `json:"allow_entries,omitempty"`
-	DenyEntries  []string `json:"deny_entries,omitempty"`
+	Hash          string         `json:"hash"`
+	Content       []byte         `json:"content"`
+	AllowEntries  []string       `json:"allow_entries,omitempty"`
+	DenyEntries   []string       `json:"deny_entries,omitempty"`
+	OpenCodeState *openCodeState `json:"opencode_state,omitempty"`
 }
 
 func ledgerPath(env Env, id string) string {
@@ -49,6 +54,45 @@ func writeLedger(path string, ledger syncLedger) error {
 		return nil
 	}
 	return writeFileAtomic(path, b)
+}
+
+// RemovalLogPath is the history of old allow rules Kei removed, for runs whose
+// output nobody sees. It holds one line per rule: time, tool, rule.
+func RemovalLogPath(env Env) string { return filepath.Join(ledgerDir(env), "removed-allows.log") }
+
+const removalLogLines = 200
+
+// logRemovedAllows appends patterns to the removal log and trims it to the
+// last removalLogLines lines. Call it before the ledger forgets the rules, so
+// a failure still rolls the removal back.
+func logRemovedAllows(env Env, kind string, patterns []string, now time.Time) error {
+	if len(patterns) == 0 {
+		return nil
+	}
+	var lines strings.Builder
+	for _, pattern := range patterns {
+		fmt.Fprintf(&lines, "%s\t%s\t%q\n", now.UTC().Format(time.RFC3339), kind, pattern)
+	}
+	path := RemovalLogPath(env)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(lines.String())
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if all := strings.SplitAfter(strings.TrimSuffix(string(data), "\n"), "\n"); len(all) > removalLogLines {
+		return writeFileAtomic(path, []byte(strings.Join(all[len(all)-removalLogLines:], "")+"\n"))
+	}
+	return nil
 }
 
 // legacyLedgerHarness reads ledgers whose kind is not a registered file
@@ -92,6 +136,7 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 		if err != nil {
 			return w.rollback(err)
 		}
+		original := cfg
 		var cleaned []byte
 		if r.ownsFile(target) {
 			if !bytes.Contains(cfg, []byte("managed by kei harness sync")) {
@@ -101,6 +146,25 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 				return w.rollback(err)
 			}
 			continue
+		}
+		if ledger.Kind == "opencode" && record.OpenCodeState != nil {
+			cleaned, err = restoreOpenCodeState(cfg, record.OpenCodeState)
+			if err != nil {
+				return w.rollback(err)
+			}
+			if !bytes.Equal(original, cleaned) {
+				if err := w.write(target, cleaned); err != nil {
+					return w.rollback(err)
+				}
+			}
+			continue
+		}
+		if ledger.Kind == "opencode" {
+			cfg, _, err = removeLegacyOpenCodeAllows(cfg, record.AllowEntries)
+			if err != nil {
+				return w.rollback(err)
+			}
+			record.AllowEntries = nil
 		}
 		cleaned, err = r.fileHarnessFor(ledger.Kind).removeManaged(cfg, record.AllowEntries, record.DenyEntries)
 		if err != nil {
@@ -112,7 +176,7 @@ func (r *Registry) RemoveLocal(env Env, id string) error {
 				return w.rollback(err)
 			}
 		}
-		if bytes.Equal(cfg, cleaned) {
+		if bytes.Equal(original, cleaned) {
 			continue
 		}
 		if err := w.write(target, cleaned); err != nil {
@@ -167,6 +231,20 @@ func removeHookJSONEntries(config []byte, id string) ([]byte, error) {
 // ExpireEntries removes the Kei-written allow entries of every ledger whose
 // bundle expired at or before now. Deny entries stay in place.
 func (r *Registry) ExpireEntries(env Env, now time.Time) error {
+	return r.ExpireEntriesWithOutput(env, now, io.Discard)
+}
+
+type ExpiryFailure struct {
+	Kind string
+	Err  error
+}
+type ExpiryErrors struct{ Failures []ExpiryFailure }
+
+func (e *ExpiryErrors) Error() string { return "harness expiry failed" }
+
+func (r *Registry) ExpireEntriesWithOutput(env Env, now time.Time, out io.Writer) error {
+	var notices []string
+	var failures []ExpiryFailure
 	if _, err := env.home(); err != nil {
 		return err
 	}
@@ -187,33 +265,76 @@ func (r *Registry) ExpireEntries(env Env, now time.Time) error {
 		if ledger.NotAfter.After(now) {
 			continue
 		}
-		w := newSyncWrite(now)
-		for target, record := range ledger.Files {
-			if len(record.AllowEntries) == 0 {
-				continue
+		var ledgerNotices []string
+		expireErr := func() error {
+			w := newSyncWrite(now)
+			for target, record := range ledger.Files {
+				if len(record.AllowEntries) == 0 {
+					continue
+				}
+				cfg, err := os.ReadFile(target)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return w.rollback(err)
+				}
+				var cleaned []byte
+				if ledger.Kind == "opencode" {
+					if record.OpenCodeState == nil {
+						var removed map[string]string
+						cleaned, removed, err = removeLegacyOpenCodeAllows(cfg, record.AllowEntries)
+						ledgerNotices = append(ledgerNotices, retiredOpenCodeAllows(cfg, removed, Rendered{})...)
+					} else {
+						state := *record.OpenCodeState
+						state.Written = map[string]string{}
+						for key, decision := range record.OpenCodeState.Written {
+							if decision == "allow" {
+								state.Written[key] = decision
+							}
+						}
+						ledgerNotices = append(ledgerNotices, retiredOpenCodeAllows(cfg, state.Written, Rendered{})...)
+						cleaned, err = restoreOpenCodeState(cfg, &state)
+					}
+				} else {
+					cleaned, err = r.fileHarnessFor(ledger.Kind).removeManaged(cfg, record.AllowEntries, nil)
+				}
+				if err != nil {
+					return w.rollback(syncFileError(target, cfg, err))
+				}
+				if !bytes.Equal(cfg, cleaned) {
+					if err := w.write(target, cleaned); err != nil {
+						return w.rollback(err)
+					}
+				}
+				// The removed allows are no longer Kei's: if the user adds one
+				// again, the next expired sync must leave it.
+				record.AllowEntries = nil
+				if record.OpenCodeState != nil {
+					maps.DeleteFunc(record.OpenCodeState.Written, func(_, decision string) bool { return decision == "allow" })
+				}
+				ledger.Files[target] = record
 			}
-			cfg, err := os.ReadFile(target)
-			if err != nil {
-				continue
-			}
-			cleaned, err := r.fileHarnessFor(ledger.Kind).removeManaged(cfg, record.AllowEntries, nil)
-			if err != nil {
+			if err := logRemovedAllows(env, ledger.Kind, ledgerNotices, now); err != nil {
 				return w.rollback(err)
 			}
-			if bytes.Equal(cfg, cleaned) {
-				continue
-			}
-			if err := w.write(target, cleaned); err != nil {
+			ledger.NotAfter = time.Time{}
+			if err := writeLedger(path, ledger); err != nil {
 				return w.rollback(err)
 			}
+			return w.pruneEarlier()
+		}()
+		if expireErr != nil {
+			failures = append(failures, ExpiryFailure{Kind: ledger.Kind, Err: expireErr})
+			continue
 		}
-		ledger.NotAfter = time.Time{}
-		if err := writeLedger(path, ledger); err != nil {
-			return w.rollback(err)
-		}
-		if err := w.pruneEarlier(); err != nil {
-			return err
-		}
+		notices = append(notices, ledgerNotices...)
+	}
+	for _, pattern := range notices {
+		fmt.Fprintf(out, "OpenCode: removed old allow rule %s; add it again yourself if you still want it (recorded in %s)\n", pattern, RemovalLogPath(env))
+	}
+	if len(failures) > 0 {
+		return &ExpiryErrors{Failures: failures}
 	}
 	return nil
 }

@@ -120,15 +120,16 @@ func (e *aipError) UnmarshalJSON(data []byte) error {
 		if reason == "" {
 			reason = wrapped.Error.Reason
 		}
+		// Reason and Message are server text that ends up on the terminal.
 		e.Detail = aipErrorDetail{
 			Code:    wrapped.Error.Code,
-			Reason:  reason,
-			Message: wrapped.Error.Message,
+			Reason:  terminalSafe(reason),
+			Message: terminalSafe(wrapped.Error.Message),
 		}
 		return nil
 	}
 
-	return fmt.Errorf("unrecognized error body: %s", string(data))
+	return fmt.Errorf("unrecognized error body: %s", terminalSafe(string(data)))
 }
 
 type aipErrorDetail struct {
@@ -139,10 +140,14 @@ type aipErrorDetail struct {
 
 // Main dispatches CLI commands and returns the process exit code.
 func Main(version, command string, args []string, stdout, stderr io.Writer, stdin io.Reader) int {
-	finishUpdateNotice := startUpdateNotice(command, args, stdout, stderr, version)
-	code := dispatch(version, command, args, stdout, stderr, stdin)
-	finishUpdateNotice()
-	return code
+	// Everything kei prints goes through terminalSafeWriter: server text can
+	// never drive the terminal, whichever print site it reaches.
+	return withTerminalSafeOutput(stdout, stderr, func(stdout, stderr io.Writer) int {
+		finishUpdateNotice := startUpdateNotice(command, args, stdout, stderr, version)
+		code := dispatch(version, command, args, stdout, stderr, stdin)
+		finishUpdateNotice()
+		return code
+	})
 }
 
 // dispatch runs one command and returns its exit code.
@@ -175,11 +180,15 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 	case "model-profiles":
 		return runModelProfilesCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "credential-store":
-		return runCredentialStoreCommand(args, stdout, stderr, newClient(30*time.Second), &tokenStore{stderr: stderr})
+		return runCredentialStoreCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "directory-sync":
 		return runDirectorySyncCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "diagnostics":
+		return runDiagnosticsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "overview":
 		return runOverviewCommand(args, stdout, stderr, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "org":
+		return runOrgCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "workspaces":
 		return runWorkspaceCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "users":
@@ -188,6 +197,8 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runServicePrincipalsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "agents":
 		return runAgentsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
+	case "invitations":
+		return runInvitationsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "groups":
 		return runGroupsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "connectors":
@@ -206,6 +217,8 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runSkillsCommand(args, stdout, stderr, newClient(30*time.Second))
 	case "audit":
 		return runAuditCommand(args, stdout, stderr, stdin, newClient(15*time.Second), &tokenStore{stderr: stderr})
+	case "transcripts":
+		return runTranscriptsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "docs":
 		return runDocsCommand(args, stdout, stderr, docs.DefaultBaseURL)
 	case "doctor":
@@ -225,35 +238,15 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 	}
 }
 
-func PrintUsage(w io.Writer) {
-	fmt.Fprintln(w, "Kei CLI")
-	fmt.Fprintln(w, "\nUsage:\n  kei setup [--config PATH] [--control-plane-url URL] [--runtime-token TOKEN]\n  kei connect HARNESS [--workspace NAME] [--yes] (one-command harness setup)\n  kei runtime bootstrap [--config PATH] [--proxy-path PATH]\n  kei login [--no-browser] [--install-skills]\n  kei logout\n  kei upgrade [--version VERSION]\n  kei runtime update [inspect] [--json] (inspect desired, current and latest proxy versions)\n  kei bot list [--json] [--all]\n  kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE]\n  kei bot credential --installation ID --workspace WORKSPACE [--rotate]\n  kei bot agents list|add|remove --installation ID [--agent ID] [--default]\n  kei bot status [NAME|--installation ID]\n  kei bot connections enable|disable [NAME|--installation ID] (let a cli bot use your own connected accounts; default: the bot on this machine)\n  kei bot update --installation ID --name NAME\n  kei bot delete INSTALLATION --yes\n  kei workspaces list [--json] | create --name NAME [--json] [--yes]\n  kei overview [--workspace NAME|ID] [--json] (workspace dashboard: runtimes, agents running now, trusted agents, gaps)\n  kei users list [--json] | get USER [--json] | create --email EMAIL [--name NAME] [--yes] | update USER [--email EMAIL] [--name NAME] [--yes] | resolve --email EMAIL [--json]\n  kei service-principals list [--json] | get NAME [--json] | create --name NAME [--description TEXT] [--yes] | update NAME [--description TEXT] [--disabled|--enabled] [--yes] | delete NAME --yes | bind NAME --installation ID --agent ID --workspace WORKSPACE [--yes] | unbind [NAME|--binding-id ID] --workspace WORKSPACE [--installation ID --agent ID] [--yes] | bindings list --workspace WORKSPACE [--json]\n  kei agents move AGENT --to-workspace WORKSPACE [--group NAME=move|copy|leave]... [--installation ID=move_all|detach]... [--dry-run] [--yes] [--json]\n  kei agents delete AGENT [--workspace WORKSPACE] [--yes] [--json]\n  kei users identities list USER [--json]\n  kei users remote-identities list USER [--json]\n  kei groups list --workspace WORKSPACE [--json] | create --name NAME --workspace WORKSPACE [--description TEXT] [--json] [--yes] | delete GROUP --workspace WORKSPACE [--yes] [--force]\n  kei groups members list GROUP [--workspace WORKSPACE] [--service-principals] [--json] | add GROUP USER [--workspace WORKSPACE] [--yes] | remove GROUP USER [--workspace WORKSPACE] [--yes] | add|remove GROUP --service-principal NAME --workspace WORKSPACE [--yes]\n  kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list|get|connect|reconnect|delete --workspace WORKSPACE\n  kei connectors manifests list|show CONNECTOR_ID [MANIFEST_ID] --workspace WORKSPACE [--json] | approve CONNECTOR_ID MANIFEST_ID --workspace WORKSPACE [--yes] (alias: tools)\n  kei connector-bindings list [--workspace WORKSPACE] [--agent AGENT_ID] [--page-size N] [--page-token TOKEN] [--json] | get BINDING_ID [--workspace WORKSPACE] [--json] | create --agent AGENT_ID --connector CONNECTOR_ID [--capabilities A,B] --workspace WORKSPACE [--json] | delete BINDING_ID --workspace WORKSPACE --yes (bindings are wiring only, never a permission gate)\n  kei access grant create --principal PRINCIPAL --target TARGET --ttl DURATION [--reason TEXT] [--workspace WORKSPACE] [--json]\n  kei access grant list [--workspace WORKSPACE] [--json]\n  kei access grant get GRANT_ID [--workspace WORKSPACE] [--json]\n  kei access grant revoke GRANT_ID --workspace WORKSPACE --yes\n  kei policy list|get|create|delete|test|migration-report --workspace WORKSPACE (get/delete accept ID or name; create: --group GROUP --allow|--deny TARGET; test: --as WHO TARGET; migration-report: read-only dry run)\n  kei policies list|get|create|update|delete|import --workspace WORKSPACE (deprecated alias: use kei policy)\n  kei model-profiles list [--workspace WORKSPACE] [--json]\n  kei model-profiles get|create|update|delete|set-default [--workspace WORKSPACE] (PROFILE is an ID or name; API keys are read from stdin)\n  kei model-profiles assign PROFILE --workspace WORKSPACE --agent AGENT_ID\n  kei model-profiles assignment --workspace WORKSPACE --agent AGENT_ID [--json]\n  kei model-profiles unassign PROFILE --workspace WORKSPACE --agent AGENT_ID\n  kei model-profiles set-agent-default PROFILE --workspace WORKSPACE --agent AGENT_ID\n  kei model-profiles readiness PROFILE --workspace WORKSPACE\n  kei model-profiles test --endpoint URL | test PROFILE [--workspace WORKSPACE] (validates the endpoint like the console; no provider call)\n  kei credential-store get|put|update | status [--workspace WORKSPACE] [--agent AGENT_ID] [--json]\n  kei directory-sync get [--json] | set [--tenant-id G] [--client-id G] [--app-id G|--group-id G] [--dry-run=true|false] [--create-users=true|false] [--revoke=true|false] [--yes] | enable|disable [--yes] | report [--limit N] [--json]\n  kei --version")
-	fmt.Fprintln(w, "  kei audit keys create [--identity-out PATH] [--name NAME] [--force]")
-	fmt.Fprintln(w, "  kei audit keys list")
-	fmt.Fprintln(w, "  kei audit keys disable KEY")
-	fmt.Fprintln(w, "  kei audit decrypt --record ID --identity PATH (--out FILE | --stdout)")
-	fmt.Fprintln(w, "  See https://github.com/HaikeiLabs/kei/blob/main/docs/adr/030-audit-args-encryption.md")
-	fmt.Fprintln(w, "  kei harness add|list|remove|sync [--installation ID] [--harness kind] [--dry-run | --check [--json]] [--install-skills]")
-	fmt.Fprintln(w, "  kei skills status (compares installed Haikei skills with the folders in HaikeiLabs/skills)")
-	fmt.Fprintln(w, "  kei skills update (updates the stale Haikei skills with npx skills update -g)")
-	fmt.Fprintln(w, "  kei skills add (installs the Haikei skills for the detected agents with npx skills add HaikeiLabs/skills -g)")
-	fmt.Fprintln(w, "  kei skills install [--harness KIND] [--dry-run] (installs the org skills the policy bundle permits, read through kei-proxy; also run by kei harness sync)")
-	fmt.Fprintln(w, "  kei harness sync --harness openwebui --url BASE_URL (read-only; admin token from OPENWEBUI_ADMIN_TOKEN; exit 1 on drift)")
-	fmt.Fprintln(w, "  kei docs [--base-url URL] (list docs pages)")
-	fmt.Fprintln(w, "  kei docs <slug> (print a docs page)")
-	fmt.Fprintln(w, "  kei doctor (checks the runtime service, heartbeat, harness hooks and policy bundle; exit 1 on any FAIL)")
-	fmt.Fprintln(w, "  kei runtime heartbeat")
-	fmt.Fprintln(w, "  kei runtime service install [--config PATH]")
-	fmt.Fprintln(w, "  kei runtime service uninstall")
-	fmt.Fprintln(w, "  kei runtime service status")
-	fmt.Fprintln(w, "  kei feedback --description TEXT [--file PATH] [--screenshot PATH] [--session PATH] [--export claude|claude-desktop|codex|opencode] [--yes] (--session: repeatable file paths, or one session ID with --export; --export claude-desktop takes --file ZIP_OR_CONVERSATIONS_JSON and --session UUID_OR_NAME; transcripts are redacted before upload)")
-	fmt.Fprintln(w, "  kei connectors connect CONNECTOR_ID --workspace WORKSPACE [--no-browser] (connect a per-user OAuth connector)")
-	fmt.Fprintln(w, "  kei connectors templates [--json] (list connector template IDs, kinds and labels)")
-}
+// usageVersion is the kei help entry for kei --version.
+var usageVersion = registerUsage(usageAreaOther, 160, "kei --version", "print the version")
 
 func printVersion(w io.Writer, version string) {
 	fmt.Fprintf(w, "kei %s\n", version)
 }
+
+// usageLogin is the kei help entry for kei login.
+var usageLogin = registerUsage(usageAreaLogin, 10, "kei login [--no-browser] [--install-skills]", "log in to Kei with a browser approval")
 
 func runLoginCommand(version string, args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	flags := flag.NewFlagSet("login", flag.ContinueOnError)
@@ -287,8 +280,11 @@ var botGroup = commandGroup{
 		{name: "init", summary: "Initialize a new bot"},
 		{name: "agents", summary: "Manage bot agents"},
 		{name: "status", summary: "Show bot status"},
+		{name: "logs", summary: "Show what Kei recorded for a bot"},
 		{name: "update", summary: "Update bot fields"},
 		{name: "delete", summary: "Delete a bot"},
+		{name: "revoke", summary: "Revoke a runtime installation"},
+		{name: "disable", summary: "Disable a runtime installation"},
 		{name: "credential", summary: "Manage bot credentials"},
 		{name: "bind", summary: "Bind a bot"},
 		{name: "connections", summary: "Let a cli bot use your own connected accounts, or stop it"},
@@ -309,10 +305,14 @@ func runBotCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, cli
 		return runBotAgentsCommand(rest, stdout, stderr, client, store)
 	case "status":
 		return runBotStatusCommand(rest, stdout, stderr, client, store)
+	case "logs":
+		return runBotLogsCommand(rest, stdout, stderr, client, store)
 	case "update":
 		return runBotUpdateCommand(rest, stdout, stderr, client, store)
 	case "delete":
 		return runBotDeleteCommand(rest, stdout, stderr, stdin, client, store)
+	case "revoke", "disable":
+		return runBotLifecycleCommand(sub, rest, stdout, stderr, stdin, client, store)
 	case "credential":
 		return runBotCredentialCommand(rest, stdout, stderr, client, store)
 	case "bind":
@@ -329,6 +329,7 @@ var accessGroup = commandGroup{
 	name: "access",
 	commands: []groupCommand{
 		{name: "grant", summary: "Manage time-bound access grants"},
+		{name: "request", summary: "Decide requests for time-bound access"},
 	},
 }
 
@@ -340,10 +341,15 @@ func runAccessCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 	switch sub {
 	case "grant":
 		return runAccessGrantCommand(rest, stdout, stderr, stdin, client, store)
+	case "request":
+		return runAccessRequestCommand(rest, stdout, stderr, stdin, client, store)
 	default:
 		panic("unexpected subcommand: " + sub)
 	}
 }
+
+// usageBotCredential is the kei help entry for kei bot credential.
+var usageBotCredential = registerUsage(usageAreaRuntimes, 100, "kei bot credential --installation ID --workspace WORKSPACE [--rotate]", "print the runtime credential for a secret manager")
 
 func runBotCredentialCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "credential", "Manage bot credentials", stdout, stderr)
@@ -411,6 +417,13 @@ func runBotCredentialCommand(args []string, stdout, stderr io.Writer, client *ht
 }
 
 func writerIsTerminal(w io.Writer) bool {
+	for {
+		wrapped, ok := w.(interface{ Unwrap() io.Writer })
+		if !ok {
+			break
+		}
+		w = wrapped.Unwrap()
+	}
 	file, ok := w.(*os.File)
 	if !ok {
 		return false
@@ -419,12 +432,16 @@ func writerIsTerminal(w io.Writer) bool {
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }
 
+// usageBotInit is the kei help entry for kei bot init.
+var usageBotInit = registerUsage(usageAreaRuntimes, 90, "kei bot init --platform cli|teams|discord|slack|whatsapp|openwebui --name NAME [--agent ID] [--workspace WORKSPACE]", "create a new runtime installation")
+
 func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "init", "Initialize a new bot", stdout, stderr)
 	platform := lc.fs.String("platform", "", "runtime platform (cli, teams, discord, slack, whatsapp, or openwebui)")
 	agentID := lc.fs.String("agent", "", "Kei agent ID")
 	displayName := lc.fs.String("name", "", "installation name")
 	workspace := workspaceFlag(lc.fs)
+	jsonOutput := jsonFlag(lc.fs)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -445,19 +462,45 @@ func runBotInitCommand(args []string, stdout, stderr io.Writer, client *http.Cli
 			fmt.Fprintln(stderr, "bot init: not logged in; run kei login first")
 			return 1
 		}
-		ws, err := resolveWorkspaceByName(context.Background(), client, baseURL, cliToken, wid)
+		ws, err := resolveWorkspaceRow(context.Background(), client, baseURL, cliToken, wid)
 		if err != nil {
 			fmt.Fprintf(stderr, "bot init: %v\n", err)
 			return 1
 		}
 		wid = ws.ID
 	}
+	if *agentID != "" && wid != "" {
+		session, ok := openAPISession("bot init", stderr, client, store)
+		if !ok {
+			return 1
+		}
+		if problem := session.agentOutsideWorkspace(*agentID, wid); problem != "" {
+			fmt.Fprintln(stderr, "bot init: "+problem)
+			return 1
+		}
+	}
 	installation, err := createBotInstallation(context.Background(), keiWebURL(), *agentID, *platform, *displayName, wid, io.Discard, client, store)
 	if err != nil {
 		fmt.Fprintf(stderr, "bot init failed: %v\n", err)
 		return 1
 	}
-	_ = json.NewEncoder(stdout).Encode(map[string]string{"installation_id": installation.ID})
+	command := "kei bot credential --installation " + installation.ID
+	if *workspace != "" {
+		workspaceArg := *workspace
+		if strings.ContainsAny(workspaceArg, " \t\n'\"$`\\;|&<>()*?![]{}") {
+			workspaceArg = wid
+		}
+		command += " --workspace " + workspaceArg
+	}
+	next := "This installation has no agent yet. Next: " + command + " | <your secret manager>  (creates its default agent)"
+	if *agentID != "" {
+		next = "Next: " + command + " | <your secret manager>"
+	}
+	if *jsonOutput {
+		_ = json.NewEncoder(stdout).Encode(map[string]string{"installation_id": installation.ID, "next_step": next})
+	} else {
+		safeFprintf(stdout, "installation ID: %s\n%s\n", installation.ID, next)
+	}
 	return 0
 }
 
@@ -514,12 +557,16 @@ func createBotInstallationWithOptions(ctx context.Context, apiURL, agentID, plat
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, body, err := doRequest(client, req, 4<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		return nil, fmt.Errorf("create installation: %w", err)
 	}
 	if statusCode != http.StatusOK && statusCode != http.StatusCreated {
-		return nil, fmt.Errorf("create installation returned %d", statusCode)
+		var apiErr aipError
+		if json.Unmarshal(body, &apiErr) == nil && apiErr.Detail.Message != "" {
+			return nil, fmt.Errorf("create installation returned %w: %s: %s", &httpStatusError{StatusCode: statusCode, body: body}, apiErr.Detail.Reason, apiErr.Detail.Message)
+		}
+		return nil, fmt.Errorf("create installation returned %w", &httpStatusError{StatusCode: statusCode, body: body})
 	}
 	var installation createRuntimeInstallationResponse
 	if err := json.Unmarshal(body, &installation); err != nil {
@@ -528,7 +575,7 @@ func createBotInstallationWithOptions(ctx context.Context, apiURL, agentID, plat
 	if installation.ID == "" {
 		return nil, errors.New("installation response is incomplete")
 	}
-	fmt.Fprintf(stdout, "Created pending %s installation %q (%s).\n", platform, displayName, installation.ID)
+	safeFprintf(stdout, "Created pending %s installation %q (%s).\n", platform, displayName, installation.ID)
 	return &installation, nil
 }
 
@@ -549,8 +596,8 @@ func login(ctx context.Context, apiURL, version string, stdout io.Writer, client
 	}
 
 	fmt.Fprintln(stdout, "Open this URL in a browser and approve the CLI:")
-	fmt.Fprintln(stdout, verificationURL)
-	fmt.Fprintf(stdout, "Verification code: %s\n", start.UserCode)
+	safeFprintln(stdout, verificationURL)
+	safeFprintf(stdout, "Verification code: %s\n", start.UserCode)
 	if err := openBrowser(verificationURL); err != nil {
 		fmt.Fprintf(stdout, "Could not open a browser automatically; use the URL above. (%v)\n", err)
 	}
@@ -597,14 +644,14 @@ func login(ctx context.Context, apiURL, version string, stdout io.Writer, client
 			if err != nil {
 				// Fall back to the org ID and warn on stderr.
 				fmt.Fprintf(os.Stderr, "warning: could not fetch organization name: %v\n", err)
-				fmt.Fprintf(stdout, "Logged in to Kei for organization %s.\n", orgID)
+				safeFprintf(stdout, "Logged in to Kei for organization %s.\n", orgID)
 				return nil
 			}
 			workspaces, wsErr := listWorkspaces(ctx, client, baseURL, exch.AccessToken)
 			if wsName := pickDefaultWorkspaceName(workspaces, wsErr); wsName != "" {
-				fmt.Fprintf(stdout, "Logged in to Kei for organization %s.\nWorkspace: %s\n", orgName, wsName)
+				safeFprintf(stdout, "Logged in to Kei for organization %s.\nWorkspace: %s\n", orgName, wsName)
 			} else {
-				fmt.Fprintf(stdout, "Logged in to Kei for organization %s.\n", orgName)
+				safeFprintf(stdout, "Logged in to Kei for organization %s.\n", orgName)
 			}
 		} else {
 			fmt.Fprintln(stdout, "Logged in to Kei.")
@@ -631,7 +678,7 @@ func startDeviceAuthorization(ctx context.Context, client *http.Client, baseURL,
 		return nil, fmt.Errorf("build device authorization start: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	status, respBody, err := doRequest(client, req, 4<<10)
+	status, respBody, err := doRequest(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("start device authorization: %w", err)
 	}
@@ -661,7 +708,7 @@ func exchangeDeviceAuthorization(ctx context.Context, client *http.Client, baseU
 		return nil, fmt.Errorf("build device authorization exchange: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	status, respBody, err := doRequest(client, req, 4<<10)
+	status, respBody, err := doRequest(client, req)
 	if err != nil {
 		return nil, fmt.Errorf("exchange device authorization: %w", err)
 	}
@@ -764,26 +811,42 @@ func checkHTMLFallthrough(resp *http.Response, body []byte) error {
 	return nil
 }
 
-// doRequest performs an HTTP request and reads the response body (up to
-// maxBody bytes). The cap exists for bounded memory: error bodies only feed
-// user-facing messages and needn't be large.
-//
-// Known risk: io.LimitReader truncates silently, so a 2xx body over maxBody
-// produces truncated JSON that fails to parse. For non-GET requests the server
-// may have already applied the change even if the response is discarded.
-// TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates.
-func doRequest(client *http.Client, req *http.Request, maxBody int64) (int, []byte, error) {
+// readResponse bounds a response without ever returning partial data.
+func readResponse(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("response too large (limit %d bytes)", limit)
+	}
+	return body, nil
+}
+
+// doRequest performs an HTTP request with a shared response size limit.
+func doRequest(client *http.Client, req *http.Request) (int, []byte, error) {
+	return doRequestWithLimit(client, req, 4<<20)
+}
+
+func doRequestWithLimit(client *http.Client, req *http.Request, successLimit int64) (int, []byte, error) {
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		if err := checkHTMLFallthrough(resp, body); err != nil {
+			return resp.StatusCode, body, err
+		}
+		return resp.StatusCode, body, nil
+	}
+	body, err := readResponse(resp.Body, successLimit)
 	if err != nil {
-		return resp.StatusCode, body, fmt.Errorf("read response: %w", err)
+		return resp.StatusCode, nil, err
 	}
 	if err := checkHTMLFallthrough(resp, body); err != nil {
-		return resp.StatusCode, body, err
+		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, body, nil
 }

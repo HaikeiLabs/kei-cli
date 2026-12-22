@@ -67,6 +67,9 @@ var overviewGapOrder = []string{
 // workspace, the default) and prints the dashboard tiles and, when the
 // response carries them, each gap with its count. --json prints the raw
 // response body.
+// usageOverview is the kei help entry for kei overview.
+var usageOverview = registerUsage(usageAreaWorkspaces, 20, "kei overview [--workspace NAME|ID] [--json]", "workspace dashboard: runtimes, agents running now, trusted agents, gaps")
+
 func runOverviewCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("", "overview", "Show the workspace dashboard: runtimes, agents running now, trusted agents and gaps", stdout, stderr)
 	workspace := workspaceFlag(lc.fs)
@@ -115,7 +118,7 @@ func runOverviewCommand(args []string, stdout, stderr io.Writer, client *http.Cl
 		return 2
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	status, body, err := doRequest(client, req, 1<<20)
+	status, body, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "overview: %v\n", withCLIUpgradeHint(client, err))
 		return 1
@@ -151,7 +154,7 @@ func runOverviewCommand(args []string, stdout, stderr io.Writer, client *http.Cl
 		fmt.Fprintln(stdout)
 		fmt.Fprintln(stdout, "Gaps:")
 		for _, key := range orderedGapKeys(overview.Gaps) {
-			fmt.Fprintf(stdout, "  %s: %d\n", gapLabel(key), overview.Gaps[key].Count)
+			safeFprintf(stdout, "  %s: %d\n", gapLabel(key), overview.Gaps[key].Count)
 		}
 	}
 	return 0

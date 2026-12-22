@@ -35,6 +35,14 @@ var serviceGroup = commandGroup{
 	},
 }
 
+// usageRuntimeService holds the kei help entries for the kei runtime service
+// subcommands in this file.
+var usageRuntimeService = []usageEntry{
+	registerUsage(usageAreaRuntimes, 40, "kei runtime service install [--config PATH]", "install the runtime service (launchd or systemd)"),
+	registerUsage(usageAreaRuntimes, 50, "kei runtime service uninstall", "uninstall the runtime service"),
+	registerUsage(usageAreaRuntimes, 60, "kei runtime service status", "show the runtime service status"),
+}
+
 func runServiceCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := serviceGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -378,9 +386,9 @@ WantedBy=default.target
 	if err := cmd2.Run(); err != nil {
 		return fmt.Errorf("systemctl enable: %w", err)
 	}
-	cmd3 := sysCommand("systemctl", "--user", "start", serviceName())
+	cmd3 := sysCommand("systemctl", "--user", "restart", serviceName())
 	if err := cmd3.Run(); err != nil {
-		return fmt.Errorf("systemctl start: %w", err)
+		return fmt.Errorf("systemctl restart: %w", err)
 	}
 
 	fmt.Fprintf(stdout, "Installed and started Kei runtime service (%s).\n", serviceName())

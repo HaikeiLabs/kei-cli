@@ -7,15 +7,18 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 	"time"
 
@@ -50,6 +53,65 @@ var openConnectorConsentURL = browser.OpenURL
 // connectPollSleep is the sleep between connection-status polls, overridden in tests.
 var connectPollSleep = time.Sleep
 
+// connectWait pauses one poll interval for the connect flow and reports
+// whether to keep polling; it returns false when the flow's context is done
+// (the user interrupted with SIGINT or SIGTERM), overridden in tests.
+var connectWait = func(ctx context.Context, interval time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(interval):
+		return true
+	}
+}
+
+// connectWaitHint renders the total wait for the waiting hint: whole minutes
+// as "N minutes", Go's duration string otherwise (tests override the
+// constant).
+func connectWaitHint(d time.Duration) string {
+	if d >= time.Minute && d%time.Minute == 0 {
+		return fmt.Sprintf("%d minutes", int(d/time.Minute))
+	}
+	return d.String()
+}
+
+// shellQuoteArgument quotes s so a POSIX shell reads it as one argument,
+// leaving values made of safe characters bare.
+func shellQuoteArgument(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-' || r == '_' || r == '.' || r == '/' || r == '@' || r == '+' || r == ':' || r == '=':
+		default:
+			safe = false
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// connectRetryCommand builds the command a user can paste to retry the
+// connect. The --workspace flag is included only when the user passed it:
+// a workspace that came from the saved choice, KEI_WORKSPACE or the server
+// default resolves the same way on a rerun. Values a shell would treat
+// specially are quoted (HAI-1483).
+func connectRetryCommand(id, workspace string, workspaceSet, noBrowser bool) string {
+	retry := "kei connectors connect " + id
+	if workspaceSet && workspace != "" {
+		retry += " --workspace " + shellQuoteArgument(workspace)
+	}
+	if noBrowser {
+		retry += " --no-browser"
+	}
+	return retry
+}
+
 // connectPollInterval is the delay between connection-status polls, overridden
 // in tests.
 var connectPollInterval = 2 * time.Second
@@ -57,6 +119,22 @@ var connectPollInterval = 2 * time.Second
 // connectPollMaxDuration is the total time to wait for a user to complete the
 // OAuth flow in the browser, overridden in tests.
 var connectPollMaxDuration = 10 * time.Minute
+
+// presentConsentURL shows an OAuth consent URL the way `kei login` words its
+// prompt (HAI-1483): always the instruction line and the URL on its own line,
+// even when a browser is opened automatically, so the user knows the link is
+// theirs to open. When the browser cannot be opened, login's fallback message
+// keeps the URL visible with the reason instead of failing silently.
+func presentConsentURL(stdout io.Writer, authURL string, noBrowser bool) {
+	fmt.Fprintln(stdout, "Open this URL in your browser to continue:")
+	safeFprintln(stdout, authURL)
+	if noBrowser {
+		return
+	}
+	if err := openConnectorConsentURL(authURL); err != nil {
+		fmt.Fprintf(stdout, "Could not open a browser automatically; use the URL above. (%v)\n", err)
+	}
+}
 
 type connectorPolicy struct {
 	AllowedActions     []contract.Action `json:"allowed_actions"`
@@ -121,15 +199,25 @@ var connectorsGroup = commandGroup{
 		{name: "create", summary: "Create a data connector"},
 		{name: "test", summary: "Test a connector"},
 		{name: "list", summary: "List connectors"},
-		{name: "get", summary: "Get a connector by ID"},
+		{name: "get", summary: "Get a connector by name or ID"},
+		{name: "update", summary: "Update declared connector capabilities"},
 		{name: "connect", summary: "Connect a connector (OAuth)"},
 		{name: "reconnect", summary: "Reconnect a connector"},
+		{name: "enable", summary: "Enable a suspended connector"},
+		{name: "disable", summary: "Disable (suspend) a connector"},
 		{name: "delete", summary: "Delete a connector"},
 		{name: "manifests", summary: "Manage connector tool manifests"},
 		{name: "templates", summary: "List connector templates"},
 	},
 	aliases: map[string]string{"tools": "manifests"},
 }
+
+// usageConnectors is the kei help entry for kei connectors.
+var usageConnectors = registerUsage(usageAreaConnectors, 10, "kei connectors create --workspace WORKSPACE [--allow-group GROUP]... [--capabilities A,B] [--yes] | test NAME [--workspace WORKSPACE] | list --workspace WORKSPACE | get|connect|reconnect|enable|disable|delete CONNECTOR --workspace WORKSPACE | update CONNECTOR --workspace WORKSPACE [--capabilities A,B|--add-capabilities A,B|--remove-capabilities A,B] --yes", "manage workspace connectors")
+
+// usageConnectorsConnect is the kei help entry for the per-user OAuth
+// connector connect flow.
+var usageConnectorsConnect = registerUsage(usageAreaConnectors, 20, "kei connectors connect CONNECTOR --workspace WORKSPACE [--no-browser]", "connect a per-user OAuth connector")
 
 func runConnectorsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := connectorsGroup.dispatch(args, stdout, stderr)
@@ -145,10 +233,16 @@ func runConnectorsCommand(args []string, stdout, stderr io.Writer, stdin io.Read
 		return runConnectorsList(rest, stdout, stderr, client, store)
 	case "get":
 		return runConnectorsGet(rest, stdout, stderr, client, store)
+	case "update":
+		return runConnectorsUpdate(rest, stdout, stderr, client, store)
 	case "connect":
 		return runConnectorsConnect(rest, stdout, stderr, client, store)
 	case "reconnect":
 		return runConnectorsReconnect(rest, stdout, stderr, stdin, client, store)
+	case "enable":
+		return runConnectorsSetStatus(connectorEnable, rest, stdout, stderr, stdin, client, store)
+	case "disable":
+		return runConnectorsSetStatus(connectorDisable, rest, stdout, stderr, stdin, client, store)
 	case "delete":
 		return runConnectorsDelete(rest, stdout, stderr, client, store)
 	case "manifests", "tools":
@@ -202,16 +296,25 @@ func requireConnectorWorkspace(command, workspace string, stderr io.Writer) (wor
 	return sel, true
 }
 
-func requireConnectorID(command, id string, stderr io.Writer) bool {
-	if id == "" {
-		fmt.Fprintf(stderr, "connectors %s requires a connector ID\n", command)
-		return false
-	}
-	if _, err := uuid.Parse(id); err != nil {
-		fmt.Fprintln(stderr, "connector ID must be a UUID")
+// requireConnectorArg checks that a connector name or ID was given. A name is
+// resolved within the workspace once the session is open (resolveConnectorArg).
+func requireConnectorArg(command, arg string, stderr io.Writer) bool {
+	if arg == "" {
+		fmt.Fprintf(stderr, "connectors %s requires a connector name or ID\n", command)
 		return false
 	}
 	return true
+}
+
+// resolveConnectorArg turns a connector name or ID into the connector's ID,
+// printing a terminal-safe error when it cannot.
+func resolveConnectorArg(command string, s *connectorSession, arg string, stderr io.Writer) (string, bool) {
+	id, err := resolveConnectorID(s, arg)
+	if err != nil {
+		fmt.Fprintf(stderr, "connectors %s: %s\n", command, terminalSafe(err.Error()))
+		return "", false
+	}
+	return id, true
 }
 
 // connectorSession is a logged-in CLI call scoped to one workspace.
@@ -241,9 +344,23 @@ func (s *connectorSession) do(method, path string, body any) ([]byte, error) {
 	return s.doPath(method, "/api/v1/data-connectors"+path, body)
 }
 
+// doCtx sends one request like do, but binds it to ctx so an interrupt
+// cancels the in-flight request (HAI-1483).
+func (s *connectorSession) doCtx(ctx context.Context, method, path string, body any) ([]byte, error) {
+	return s.doPathWithQueryCtx(ctx, method, "/api/v1/data-connectors"+path, nil, body)
+}
+
 // doPath sends one workspace-scoped request and returns the response body, or
 // an error carrying the console's message and HTTP status.
 func (s *connectorSession) doPath(method, path string, body any) ([]byte, error) {
+	return s.doPathWithQuery(method, path, nil, body)
+}
+
+func (s *connectorSession) doPathWithQuery(method, path string, extraQuery url.Values, body any) ([]byte, error) {
+	return s.doPathWithQueryCtx(context.Background(), method, path, extraQuery, body)
+}
+
+func (s *connectorSession) doPathWithQueryCtx(ctx context.Context, method, path string, extraQuery url.Values, body any) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -252,8 +369,14 @@ func (s *connectorSession) doPath(method, path string, body any) ([]byte, error)
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	endpoint := s.baseURL + path + "?" + url.Values{"workspace_id": {s.workspaceID}}.Encode()
-	req, err := http.NewRequestWithContext(context.Background(), method, endpoint, reader)
+	query := url.Values{"workspace_id": {s.workspaceID}}
+	for key, values := range extraQuery {
+		for _, value := range values {
+			query.Add(key, value)
+		}
+	}
+	endpoint := s.baseURL + path + "?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -266,7 +389,7 @@ func (s *connectorSession) doPath(method, path string, body any) ([]byte, error)
 		return nil, err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := readResponse(resp.Body, 4<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -353,7 +476,7 @@ func runConnectorsList(args []string, stdout, stderr io.Writer, client *http.Cli
 		if label == "" {
 			label = c.Name
 		}
-		row := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", c.ID, label, orDash(c.Slug), orDash(c.Kind), c.Provider, connectorState(c.Status), orDash(c.AccountModel), orDash(c.MCPURL))
+		row := safeSprintf("%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s", c.ID, label, orDash(c.Slug), orDash(c.Kind), c.Provider, connectorState(c.Status), orDash(c.AccountModel), orDash(c.MCPURL))
 		if *withManifests {
 			status := "-"
 			if c.Kind == connectorKindMCP {
@@ -379,11 +502,14 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("get", *workspace, stderr)
-	if !ok || !requireConnectorID("get", id, stderr) {
+	if !ok || !requireConnectorArg("get", id, stderr) {
 		return 2
 	}
 	session, ok := openConnectorSession("get", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("get", session, id, stderr); !ok {
 		return 1
 	}
 	payload, err := session.do(http.MethodGet, "/"+url.PathEscape(id), nil)
@@ -404,39 +530,39 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 	if c.AccountModel != "" {
 		credential += " (" + c.AccountModel + ")"
 	}
-	fmt.Fprintf(stdout, "ID:          %s\nName:        %s\n", c.ID, c.Name)
+	safeFprintf(stdout, "ID:          %s\nName:        %s\n", c.ID, c.Name)
 	if c.DisplayName != "" {
-		fmt.Fprintf(stdout, "Label:       %s\n", c.DisplayName)
+		safeFprintf(stdout, "Label:       %s\n", c.DisplayName)
 	}
 	if c.Slug != "" {
-		fmt.Fprintf(stdout, "Slug:        %s\n", c.Slug)
+		safeFprintf(stdout, "Slug:        %s\n", c.Slug)
 	}
 	if c.Kind != "" {
-		fmt.Fprintf(stdout, "Kind:        %s\n", c.Kind)
+		safeFprintf(stdout, "Kind:        %s\n", c.Kind)
 	}
-	fmt.Fprintf(stdout, "Provider:    %s\nState:       %s (%s)\nCredential:  %s\n", c.Provider, connectorState(c.Status), c.Status, credential)
+	safeFprintf(stdout, "Provider:    %s\nState:       %s (%s)\nCredential:  %s\n", c.Provider, connectorState(c.Status), c.Status, credential)
 	if c.MCPURL != "" {
-		fmt.Fprintf(stdout, "MCP URL:     %s\n", c.MCPURL)
+		safeFprintf(stdout, "MCP URL:     %s\n", c.MCPURL)
 	}
 	if c.ExpectedIssuer != "" {
-		fmt.Fprintf(stdout, "Issuer:      %s\n", c.ExpectedIssuer)
+		safeFprintf(stdout, "Issuer:      %s\n", c.ExpectedIssuer)
 	}
 	if c.Kind == connectorKindMCP {
 		status := "unavailable"
 		if _, manifests, err := session.toolManifests(c.ID); err == nil {
 			status = manifestStatus(manifests)
 		}
-		fmt.Fprintf(stdout, "Manifest:    %s\n", status)
+		safeFprintf(stdout, "Manifest:    %s\n", status)
 	}
 	if len(c.Capabilities) > 0 {
 		names := make([]string, len(c.Capabilities))
 		for i, capability := range c.Capabilities {
 			names[i] = capability.Name
 		}
-		fmt.Fprintf(stdout, "Capabilities: %s\n", strings.Join(names, ", "))
+		safeFprintf(stdout, "Capabilities: %s\n", strings.Join(names, ", "))
 	}
 	if c.CredentialSource == string(contract.CredentialSourceOpaqueRef) && c.CredentialRef != "" {
-		fmt.Fprintf(stdout, "Secret ref:  %s\n", c.CredentialRef)
+		safeFprintf(stdout, "Secret ref:  %s\n", c.CredentialRef)
 	}
 	if c.HTTPAPI != nil {
 		printHTTPAPI(stdout, c.HTTPAPI)
@@ -448,13 +574,13 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 			}
 			if json.Unmarshal(secrets, &list) == nil {
 				for _, secret := range list.Secrets {
-					fmt.Fprintf(stdout, "Secret:      %s\n", describeSecretStatus(secret))
+					safeFprintf(stdout, "Secret:      %s\n", describeSecretStatus(secret))
 				}
 				// Like the console, a catalog provider's secret field shows
 				// even before its first delivery (HAI-493).
 				if field, ok := catalogSecretFieldForGet(session, contract.Provider(c.Provider)); ok &&
 					!slices.ContainsFunc(list.Secrets, func(s secretStatus) bool { return s.Field == field.Name }) {
-					fmt.Fprintf(stdout, "Secret:      %s\n", describeSecretStatus(secretStatus{Field: field.Name}))
+					safeFprintf(stdout, "Secret:      %s\n", describeSecretStatus(secretStatus{Field: field.Name}))
 				}
 			}
 		}
@@ -467,7 +593,7 @@ func runConnectorsGet(args []string, stdout, stderr io.Writer, client *http.Clie
 		}
 		slices.Sort(keys)
 		for _, key := range keys {
-			fmt.Fprintf(stdout, "  %s: %v\n", key, c.Config[key])
+			safeFprintf(stdout, "  %s: %v\n", key, c.Config[key])
 		}
 	}
 	return 0
@@ -482,11 +608,20 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("connect", *workspace, stderr)
-	if !ok || !requireConnectorID("connect", id, stderr) {
+	if !ok || !requireConnectorArg("connect", id, stderr) {
 		return 2
 	}
+	workspaceSet := false
+	lc.fs.Visit(func(f *flag.Flag) {
+		if f.Name == "workspace" {
+			workspaceSet = true
+		}
+	})
 	session, ok := openConnectorSession("connect", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("connect", session, id, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {
@@ -533,7 +668,7 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	if startResult.AuthURL == "" && startResult.Status == "connected" {
 		fmt.Fprintf(stdout, "Connector %s already has the required OAuth scopes", id)
 		if startResult.Scope != "" {
-			fmt.Fprintf(stdout, ": %s", startResult.Scope)
+			safeFprintf(stdout, ": %s", startResult.Scope)
 		}
 		fmt.Fprintln(stdout, ".")
 		return 0
@@ -541,17 +676,45 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 	if startResult.AuthURL == "" {
 		return fail(errors.New("connect response did not include an auth URL or connected status"))
 	}
-	fmt.Fprintf(stdout, "Connect your account for connector %s by approving access at:\n\n  %s\n\n", id, startResult.AuthURL)
-	if !*noBrowser {
-		_ = openConnectorConsentURL(startResult.AuthURL)
-	}
+	fmt.Fprintf(stdout, "Connect your account for connector %s.\n", id)
+	presentConsentURL(stdout, startResult.AuthURL, *noBrowser)
+	fmt.Fprintf(stderr, "Waiting for you to approve in the browser... (waits up to %s; run the same command again to retry)\n", connectWaitHint(connectPollMaxDuration))
 
 	deadline := time.Now().Add(connectPollMaxDuration)
 	pollPath := "/" + url.PathEscape(id) + ":connect"
+	// The context is canceled by SIGINT or SIGTERM; stop() restores default
+	// handling so a second signal kills the command the normal way.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// On interrupt: restore default handling first so a second signal kills
+	// the command the normal way, then explain what happened. The wording
+	// makes no claim about whether the user approved: they may have clicked
+	// through just before interrupting. The retry command sits alone on the
+	// last line, indented, no full stop, so it survives pasting (HAI-1483).
+	stopped := func() int {
+		stop()
+		retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
+		return fail(fmt.Errorf("stopped before Kei saw your approval.\nTo check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.\n  %s", retry))
+	}
+	// The first poll's value is the baseline: it is the user's OAuth
+	// connection status when the command started, which is not news
+	// (HAI-1483). It is a different field from the connector resource status
+	// and must not be compared against it.
+	lastStatus := ""
+	baselined := false
 	for {
-		payload, err := session.do(http.MethodGet, pollPath, nil)
+		payload, err := session.doCtx(ctx, http.MethodGet, pollPath, nil)
 		if err != nil {
-			return fail(err)
+			if ctx.Err() != nil {
+				return stopped()
+			}
+			// The poll itself failed (network timeout, connection reset, a
+			// 401 or 403). Kei could not confirm the approval either way, and
+			// the user may already have approved. The console's own message
+			// comes first — a "run kei login" hint must not be hidden by the
+			// retry command (HAI-1483).
+			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
+			return fail(fmt.Errorf("%v\nKei could not confirm your approval. To check or try again, run the command below. If you already approved, it reports connected straight away and you can ignore the new link.\n  %s", err, retry))
 		}
 		var pollResult struct {
 			Status       string `json:"status"`
@@ -570,15 +733,29 @@ func runConnectorsConnect(args []string, stdout, stderr io.Writer, client *http.
 			if pollResult.AccountEmail != "" {
 				parts = append(parts, fmt.Sprintf("Account: %s", pollResult.AccountEmail))
 			}
-			fmt.Fprintln(stdout, strings.Join(parts, " | "))
+			safeFprintln(stdout, strings.Join(parts, " | "))
 			return 0
 		}
 
 		if time.Now().After(deadline) {
-			return fail(errors.New("timed out waiting for the user to authorize the connection"))
+			retry := connectRetryCommand(id, ws.value, workspaceSet, *noBrowser)
+			return fail(fmt.Errorf("Kei saw no approval within %s. To try again, run:\n  %s", connectWaitHint(connectPollMaxDuration), retry))
 		}
-		_, _ = fmt.Fprintf(stdout, "Status: %s\n", pollResult.Status)
-		connectPollSleep(connectPollInterval)
+		// A status line per poll drowned the one thing the user had to do
+		// (HAI-1483). Print only a change from the first poll, and on stderr
+		// so stdout stays machine-readable.
+		if !baselined {
+			baselined = true
+			lastStatus = pollResult.Status
+		} else if pollResult.Status != lastStatus {
+			lastStatus = pollResult.Status
+			_, _ = safeFprintf(stderr, "Status: %s\n", pollResult.Status)
+		}
+		if !connectWait(ctx, connectPollInterval) {
+			// Interrupted between polls: same wording and second-signal
+			// handling as an interrupt during a poll request.
+			return stopped()
+		}
 	}
 }
 
@@ -593,7 +770,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("reconnect", *workspace, stderr)
-	if !ok || !requireConnectorID("reconnect", id, stderr) {
+	if !ok || !requireConnectorArg("reconnect", id, stderr) {
 		return 2
 	}
 	if *keepSecret && *secretFile != "" {
@@ -602,6 +779,9 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 	}
 	session, ok := openConnectorSession("reconnect", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("reconnect", session, id, stderr); !ok {
 		return 1
 	}
 	fail := func(err error) int {
@@ -627,7 +807,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 	provider := contract.Provider(current.Provider)
 	opaqueRef := current.CredentialSource == string(contract.CredentialSourceOpaqueRef)
 	field, hasSecret := connectorSecretField(provider, contract.AccountModel(current.AccountModel))
-	if _, builtIn := setup.SetupSchemaFor(provider); opaqueRef && !builtIn && !*keepSecret {
+	if opaqueRef && catalogSourcedProvider(provider) && !*keepSecret {
 		if field, err = session.catalogSecretField(provider); err != nil {
 			return fail(fmt.Errorf("%w; to reactivate without replacing the secret, pass --keep-secret", err))
 		}
@@ -649,7 +829,7 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		if err != nil {
 			return fail(fmt.Errorf("set secret %q: %w", field.Name, err))
 		}
-		fmt.Fprintf(stdout, "Secret %q sealed and queued for delivery (generation %d).\n", field.Name, status.Generation)
+		safeFprintf(stdout, "Secret %q sealed and queued for delivery (generation %d).\n", field.Name, status.Generation)
 		if current.Status == string(contract.StatusPending) {
 			fmt.Fprintf(stdout, "Connector %s becomes connected when the runtime stores the secret.\n", id)
 			return 0
@@ -668,13 +848,11 @@ func runConnectorsReconnect(args []string, stdout, stderr io.Writer, stdin io.Re
 		return fail(fmt.Errorf("decode response: %w", err))
 	}
 	if result.AuthURL != "" {
-		fmt.Fprintf(stdout, "Connect the shared account for connector %s by approving access at:\n\n  %s\n\n", id, result.AuthURL)
-		if !*noBrowser {
-			_ = openConnectorConsentURL(result.AuthURL)
-		}
+		fmt.Fprintf(stdout, "Connect the shared account for connector %s.\n", id)
+		presentConsentURL(stdout, result.AuthURL, *noBrowser)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Connector %s is %s (%s).\n", id, connectorState(result.Status), result.Status)
+	safeFprintf(stdout, "Connector %s is %s (%s).\n", id, connectorState(result.Status), result.Status)
 	return 0
 }
 
@@ -687,7 +865,7 @@ func runConnectorsDelete(args []string, stdout, stderr io.Writer, client *http.C
 		return rc
 	}
 	ws, ok := requireConnectorWorkspace("delete", *workspace, stderr)
-	if !ok || !requireConnectorID("delete", id, stderr) {
+	if !ok || !requireConnectorArg("delete", id, stderr) {
 		return 2
 	}
 	if !*yes {
@@ -696,6 +874,9 @@ func runConnectorsDelete(args []string, stdout, stderr io.Writer, client *http.C
 	}
 	session, ok := openConnectorSession("delete", ws, stderr, client, store)
 	if !ok {
+		return 1
+	}
+	if id, ok = resolveConnectorArg("delete", session, id, stderr); !ok {
 		return 1
 	}
 	if _, err := session.do(http.MethodDelete, "/"+url.PathEscape(id), nil); err != nil {
@@ -725,9 +906,8 @@ func runConnectorsTest(args []string, stdout, stderr io.Writer, client *http.Cli
 	if !ok {
 		return 1
 	}
-	resolved, err := resolveConnectorID(session, id)
-	if err != nil {
-		fmt.Fprintf(stderr, "connectors test: %v\n", err)
+	resolved, ok := resolveConnectorArg("test", session, id, stderr)
+	if !ok {
 		return 1
 	}
 	connectorBody, err := session.do(http.MethodGet, "/"+url.PathEscape(resolved), nil)
@@ -776,7 +956,7 @@ func runConnectorsTest(args []string, stdout, stderr io.Writer, client *http.Cli
 	case result.DecidedBy != "":
 		reason = "decided by policy " + result.DecidedBy
 	}
-	fmt.Fprintf(stdout, "Capability: %s\nDecision: %s\nReason: %s\n", target.Capabilities[0].Name, result.Decision, reason)
+	safeFprintf(stdout, "Capability: %s\nDecision: %s\nReason: %s\n", target.Capabilities[0].Name, result.Decision, reason)
 	return 0
 }
 
@@ -967,9 +1147,14 @@ func workspaceNameByID(ctx context.Context, client *http.Client, baseURL, token,
 	return workspaceID
 }
 
+// resolveConnectorID resolves a connector name or ID within the session's
+// workspace. A UUID is returned in canonical form. Otherwise the workspace's
+// connectors are listed and the argument must match exactly one connector's
+// name, display name or slug; a name several connectors share is an error
+// that lists their IDs, so the caller can pick one.
 func resolveConnectorID(s *connectorSession, name string) (string, error) {
-	if _, err := uuid.Parse(name); err == nil {
-		return name, nil
+	if parsed, err := uuid.Parse(name); err == nil {
+		return parsed.String(), nil
 	}
 	body, err := s.do(http.MethodGet, "", nil)
 	if err != nil {
@@ -977,14 +1162,30 @@ func resolveConnectorID(s *connectorSession, name string) (string, error) {
 	}
 	var list []connector
 	if err := json.Unmarshal(body, &list); err != nil {
-		return "", err
+		return "", fmt.Errorf("decode connectors: %w", err)
 	}
+	var matches []string
 	for _, item := range list {
-		if item.Name == name {
-			return item.ID, nil
+		if item.Name == name || item.DisplayName == name || item.Slug == name {
+			// The ID is printed and put in request paths: use it only as a
+			// canonical UUID, never as the server sent it.
+			parsed, err := uuid.Parse(item.ID)
+			if err != nil {
+				return "", fmt.Errorf("the connector list returned an invalid connector ID for %q", name)
+			}
+			if id := parsed.String(); !slices.Contains(matches, id) {
+				matches = append(matches, id)
+			}
 		}
 	}
-	return "", fmt.Errorf("connector %q not found", name)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("connector %q not found in this workspace", name)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("%d connectors are named %q in this workspace; use an ID: %s", len(matches), name, strings.Join(matches, ", "))
+	}
 }
 
 func userPrincipalFromCLIToken(token string) (string, error) {
@@ -1357,11 +1558,20 @@ func readSecretField(field setup.SetupField, reader *bufio.Reader, stdin io.Read
 	return secret, nil
 }
 
+// catalogSourcedProvider reports whether the CLI sets a provider up from the
+// catalog (HAI-493) rather than as one of its own offered providers. It is
+// decided by offeredConnectorProviders, the list create uses, and not by
+// setup.SetupSchemaFor: the connector contracts add setup schemas for catalog
+// providers too (postgres since v0.22.0), and that must not reroute them.
+func catalogSourcedProvider(provider contract.Provider) bool {
+	return !slices.Contains(offeredConnectorProviders, provider)
+}
+
 // catalogSecretFieldForGet is the secret field of a provider the CLI knows
-// only from the catalog. Built-in providers, and any catalog lookup failure,
+// only from the catalog. Offered providers, and any catalog lookup failure,
 // report none, so get's output for them is unchanged.
 func catalogSecretFieldForGet(session *connectorSession, provider contract.Provider) (setup.SetupField, bool) {
-	if _, builtIn := setup.SetupSchemaFor(provider); builtIn {
+	if !catalogSourcedProvider(provider) {
 		return setup.SetupField{}, false
 	}
 	field, err := session.catalogSecretField(provider)

@@ -50,6 +50,9 @@ var servicePrincipalsGroup = commandGroup{
 	},
 }
 
+// usageServicePrincipals is the kei help entry for kei service-principals.
+var usageServicePrincipals = registerUsage(usageAreaWorkspaces, 60, "kei service-principals list [--json] | get NAME [--json] | create --name NAME [--description TEXT] [--yes] | update NAME [--description TEXT] [--disabled|--enabled] [--yes] | delete NAME --yes | bind NAME --installation ID --agent ID --workspace WORKSPACE [--yes] | unbind [NAME|--binding-id ID] --workspace WORKSPACE [--installation ID --agent ID] [--yes] | bindings list --workspace WORKSPACE [--json]", "manage service principals and their bindings")
+
 func runServicePrincipalsCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := servicePrincipalsGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -125,7 +128,7 @@ func runServicePrincipalsList(args []string, stdout, stderr io.Writer, client *h
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "NAME\tDESCRIPTION\tDISABLED\tCREATED")
 	for _, p := range page.Principals {
-		fmt.Fprintf(table, "%s\t%s\t%t\t%s\n", p.shortName(), p.Description, p.Disabled, p.CreateTime)
+		safeFprintf(table, "%s\t%s\t%t\t%s\n", p.shortName(), p.Description, p.Disabled, p.CreateTime)
 	}
 	_ = table.Flush()
 	return 0
@@ -161,7 +164,7 @@ func runServicePrincipalsGet(args []string, stdout, stderr io.Writer, client *ht
 		fmt.Fprintf(stderr, "service-principals get: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Name:        %s\nDescription: %s\nDisabled:    %t\nCreated:     %s\nUpdated:     %s\n", p.shortName(), p.Description, p.Disabled, p.CreateTime, p.UpdateTime)
+	safeFprintf(stdout, "Name:        %s\nDescription: %s\nDisabled:    %t\nCreated:     %s\nUpdated:     %s\n", p.shortName(), p.Description, p.Disabled, p.CreateTime, p.UpdateTime)
 	return 0
 }
 
@@ -203,7 +206,7 @@ func runServicePrincipalsCreate(args []string, stdout, stderr io.Writer, stdin i
 		fmt.Fprintf(stderr, "service-principals create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created service principal %s.\n", p.shortName())
+	safeFprintf(stdout, "Created service principal %s.\n", p.shortName())
 	return 0
 }
 

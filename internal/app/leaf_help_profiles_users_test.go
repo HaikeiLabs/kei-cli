@@ -310,6 +310,23 @@ func TestLeafHelpCredentialStore(t *testing.T) {
 		// credential-store update requires at least one change flag; skip (c)
 		// because the check is custom (not requireFlags) and exits 2 before network.
 
+		// ---- credential-store delete ----
+		{
+			command:  "credential-store",
+			args:     []string{"delete", "-h"},
+			wantCode: 0,
+			wantOut:  "Usage: kei credential-store delete [flags]",
+			wantErr:  "",
+		},
+		{
+			command:  "credential-store",
+			args:     []string{"delete"},
+			required: []string{"workspace"},
+			wantCode: 2,
+			wantOut:  "",
+			wantErr:  "missing required flag --workspace",
+		},
+
 		// ---- credential-store status ----
 		{
 			command:  "credential-store",

@@ -295,22 +295,22 @@ func runCredentialStoreStatus(args []string, stdout, stderr io.Writer, client *h
 }
 
 func writeReadiness(w io.Writer, workspaceID, agentID string, r credentialStoreReadiness) {
-	fmt.Fprintf(w, "Workspace:      %s\n", workspaceID)
+	safeFprintf(w, "Workspace:      %s\n", workspaceID)
 	if agentID != "" {
-		fmt.Fprintf(w, "Agent:          %s\n", agentID)
+		safeFprintf(w, "Agent:          %s\n", agentID)
 	}
 	if r.Store == nil {
 		fmt.Fprintln(w, "Store:          none")
 	} else {
-		fmt.Fprintf(w, "Store:          %s (%s, %s, %s)\n", r.Store.ID, r.Store.Scope, r.Store.SecretBackend, r.Store.Status)
+		safeFprintf(w, "Store:          %s (%s, %s, %s)\n", r.Store.ID, r.Store.Scope, r.Store.SecretBackend, r.Store.Status)
 	}
 	fmt.Fprintf(w, "Sync runtimes:  %d\n", r.SyncRuntimes)
 	if r.Ready {
 		fmt.Fprintln(w, "Ready:          yes")
 	} else {
-		fmt.Fprintf(w, "Ready:          no (%s)\n", strings.Join(r.Reasons, ", "))
+		safeFprintf(w, "Ready:          no (%s)\n", strings.Join(r.Reasons, ", "))
 	}
 	if step := r.nextStep(); step != "" {
-		fmt.Fprintf(w, "Next step:      %s\n", step)
+		safeFprintf(w, "Next step:      %s\n", step)
 	}
 }

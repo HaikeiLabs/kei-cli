@@ -82,6 +82,14 @@ var usersGroup = commandGroup{
 	},
 }
 
+// usageUsers holds the kei help entries for the kei users subcommands in
+// this file.
+var usageUsers = []usageEntry{
+	registerUsage(usageAreaWorkspaces, 30, "kei users list [--json] | get USER [--json] | create --email EMAIL [--name NAME] [--yes] | update USER [--email EMAIL] [--name NAME] [--yes] | resolve --email EMAIL [--json]", "list, get, create, update or resolve users"),
+	registerUsage(usageAreaWorkspaces, 40, "kei users identities list USER [--json]", "list a user's identities"),
+	registerUsage(usageAreaWorkspaces, 50, "kei users remote-identities list USER [--json]", "list a user's remote identities"),
+}
+
 func runUsersCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := usersGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -107,6 +115,36 @@ func runUsersCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 	}
 }
 
+// listAllUsers fetches every page of the users list. The identity service
+// returns only the caller's organization's users to org admins.
+func listAllUsers(session *apiSession, pageSize int) ([]identityUser, error) {
+	var all []identityUser
+	pageToken := ""
+	for {
+		query := url.Values{"page_size": {strconv.Itoa(pageSize)}}
+		if pageToken != "" {
+			query.Set("page_token", pageToken)
+		}
+		_, payload, err := session.do(http.MethodGet, "/api/v1/users", query, nil)
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Users         []identityUser `json:"users"`
+			NextPageToken string         `json:"next_page_token"`
+		}
+		if err := json.Unmarshal(payload, &page); err != nil {
+			return nil, fmt.Errorf("decode response: %v", err)
+		}
+		all = append(all, page.Users...)
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return all, nil
+}
+
 func runUsersList(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("users", "list", "List users", stdout, stderr)
 	jsonOutput := jsonFlag(lc.fs)
@@ -123,31 +161,10 @@ func runUsersList(args []string, stdout, stderr io.Writer, client *http.Client, 
 	if !ok {
 		return 1
 	}
-	var all []identityUser
-	pageToken := ""
-	for {
-		query := url.Values{"page_size": {strconv.Itoa(*pageSize)}}
-		if pageToken != "" {
-			query.Set("page_token", pageToken)
-		}
-		_, payload, err := session.do(http.MethodGet, "/api/v1/users", query, nil)
-		if err != nil {
-			fmt.Fprintf(stderr, "users list: %v\n", err)
-			return 1
-		}
-		var page struct {
-			Users         []identityUser `json:"users"`
-			NextPageToken string         `json:"next_page_token"`
-		}
-		if err := json.Unmarshal(payload, &page); err != nil {
-			fmt.Fprintf(stderr, "users list: decode response: %v\n", err)
-			return 1
-		}
-		all = append(all, page.Users...)
-		if page.NextPageToken == "" {
-			break
-		}
-		pageToken = page.NextPageToken
+	all, err := listAllUsers(session, *pageSize)
+	if err != nil {
+		fmt.Fprintf(stderr, "users list: %v\n", err)
+		return 1
 	}
 	if *jsonOutput {
 		enc := json.NewEncoder(stdout)
@@ -162,7 +179,7 @@ func runUsersList(args []string, stdout, stderr io.Writer, client *http.Client, 
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "ID\tEMAIL\tDISPLAY NAME\tCREATED")
 	for _, u := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime)
+		safeFprintf(table, "%s\t%s\t%s\t%s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime)
 	}
 	_ = table.Flush()
 	return 0
@@ -201,7 +218,7 @@ func runUsersGet(args []string, stdout, stderr io.Writer, client *http.Client, s
 		fmt.Fprintf(stderr, "users get: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "ID:        %s\nEmail:     %s\nDisplay:   %s\nCreated:   %s\nUpdated:   %s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime, u.UpdateTime)
+	safeFprintf(stdout, "ID:        %s\nEmail:     %s\nDisplay:   %s\nCreated:   %s\nUpdated:   %s\n", u.userID(), u.Email, u.DisplayName, u.CreateTime, u.UpdateTime)
 	return 0
 }
 
@@ -243,7 +260,7 @@ func runUsersCreate(args []string, stdout, stderr io.Writer, stdin io.Reader, cl
 		fmt.Fprintf(stderr, "users create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created user %s (%s).\nUser ID: %s\n", u.Email, u.DisplayName, u.userID())
+	safeFprintf(stdout, "Created user %s (%s).\nUser ID: %s\n", u.Email, u.DisplayName, u.userID())
 	return 0
 }
 
@@ -303,7 +320,7 @@ func runUsersUpdate(args []string, stdout, stderr io.Writer, stdin io.Reader, cl
 		fmt.Fprintf(stderr, "users update: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Updated user %s (%s).\n", u.userID(), u.Email)
+	safeFprintf(stdout, "Updated user %s (%s).\n", u.userID(), u.Email)
 	return 0
 }
 
@@ -340,7 +357,7 @@ func runUsersResolve(args []string, stdout, stderr io.Writer, client *http.Clien
 		fmt.Fprintf(stderr, "users resolve: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "User ID: %s\nEmail:     %s\nDisplay:   %s\n", u.userID(), u.Email, u.DisplayName)
+	safeFprintf(stdout, "User ID: %s\nEmail:     %s\nDisplay:   %s\n", u.userID(), u.Email, u.DisplayName)
 	return 0
 }
 
@@ -410,7 +427,7 @@ func runUsersIdentitiesList(args []string, stdout, stderr io.Writer, client *htt
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "PROVIDER\tSUBJECT\tCREATED")
 	for _, i := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\n", i.Provider, i.Subject, i.CreateTime)
+		safeFprintf(table, "%s\t%s\t%s\n", i.Provider, i.Subject, i.CreateTime)
 	}
 	_ = table.Flush()
 	return 0
@@ -482,7 +499,7 @@ func runUsersRemoteIdentitiesList(args []string, stdout, stderr io.Writer, clien
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "SOURCE\tEXTERNAL ID\tDISPLAY NAME\tSTATUS\tCREATED")
 	for _, r := range all {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", r.Source, r.ExternalID, r.DisplayName, r.Status, r.CreateTime)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\n", r.Source, r.ExternalID, r.DisplayName, r.Status, r.CreateTime)
 	}
 	_ = table.Flush()
 	return 0

@@ -92,8 +92,11 @@ func readRuntimeUpdateInstructions(ctx context.Context, client *http.Client, con
 		return runtimeUpdateInstructions{}, fmt.Errorf("update instructions returned HTTP %s", resp.Status)
 	}
 	var instructions runtimeUpdateInstructions
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 64<<10))
-	if err := dec.Decode(&instructions); err != nil {
+	payload, err := readResponse(resp.Body, 64<<10)
+	if err != nil {
+		return runtimeUpdateInstructions{}, err
+	}
+	if err := json.Unmarshal(payload, &instructions); err != nil {
 		return runtimeUpdateInstructions{}, fmt.Errorf("decode update instructions: %w", err)
 	}
 	if instructions.UpdateMode != "report" && instructions.UpdateMode != "notify" {
@@ -101,6 +104,9 @@ func readRuntimeUpdateInstructions(ctx context.Context, client *http.Client, con
 	}
 	return instructions, nil
 }
+
+// usageRuntimeUpdate is the kei help entry for kei runtime update.
+var usageRuntimeUpdate = registerUsage(usageAreaRuntimes, 30, "kei runtime update [inspect] [--json]", "inspect desired, current and latest proxy versions")
 
 func runRuntimeUpdateCommand(args []string, stdout, stderr io.Writer, client *http.Client) int {
 	defaultPath, err := defaultConfigPath()

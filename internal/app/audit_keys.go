@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -72,9 +73,10 @@ func confirmRotation(stdin io.Reader, stderr io.Writer, yes bool) bool {
 }
 
 // hasActiveKeys checks whether any audit encryption key has state "active"
-// for the given organization. Returns false on any non-OK response.
+// for the given organization. A non-OK answer is an error: treating a refusal
+// as "no active keys" would skip the rotation warning.
 func hasActiveKeys(client *http.Client, baseURL, token, orgID string) (bool, error) {
-	target := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/auditEncryptionKeys"
+	target := auditEncryptionKeysURL(baseURL, orgID, "")
 	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
 	if err != nil {
 		return false, err
@@ -86,7 +88,8 @@ func hasActiveKeys(client *http.Client, baseURL, token, orgID string) (bool, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return false, nil
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		return false, &auditStatusError{status: resp.StatusCode, body: body}
 	}
 	var page auditKeyListResponse
 	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
@@ -106,9 +109,19 @@ func hasActiveKeys(client *http.Client, baseURL, token, orgID string) (bool, err
 var auditGroup = commandGroup{
 	name: "audit",
 	commands: []groupCommand{
+		{name: "query", summary: "Search audit records for a workspace"},
+		{name: "export", summary: "Export a workspace's audit records"},
 		{name: "keys", summary: "Manage audit encryption keys"},
 		{name: "decrypt", summary: "Decrypt an audit record"},
 	},
+}
+
+// usageAuditKeys holds the kei help entries for the kei audit keys
+// subcommands in this file.
+var usageAuditKeys = []usageEntry{
+	registerUsage(usageAreaAudit, 30, "kei audit keys create [--identity-out PATH] [--name NAME] [--force]", "create an audit-args encryption identity"),
+	registerUsage(usageAreaAudit, 40, "kei audit keys list", "list audit-args encryption keys"),
+	registerUsage(usageAreaAudit, 50, "kei audit keys disable KEY", "disable an audit-args encryption key"),
 }
 
 func runAuditCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
@@ -117,6 +130,10 @@ func runAuditCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 		return code
 	}
 	switch sub {
+	case "query":
+		return runAuditQueryCommand(rest, stdout, stderr, client, store)
+	case "export":
+		return runAuditExportCommand(rest, stdout, stderr, client, store)
 	case "keys":
 		return runAuditKeysCommand(rest, stdout, stderr, stdin, client, store)
 	case "decrypt":
@@ -211,6 +228,11 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 
 	// If at least one active key exists, this is a rotation — warn and confirm.
 	active, err := hasActiveKeys(client, baseURL, token, orgID)
+	var statusErr *auditStatusError
+	if errors.As(err, &statusErr) {
+		safeFprintln(stderr, auditHTTPError("audit keys create", statusErr.status, statusErr.body))
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "audit keys create: %v\n", err)
 		return 1
@@ -229,7 +251,7 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 		return 1
 	}
 
-	target := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/auditEncryptionKeys"
+	target := auditEncryptionKeysURL(baseURL, orgID, "")
 	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		fmt.Fprintf(stderr, "audit keys create: %v\n", err)
@@ -247,7 +269,7 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintf(stderr, "audit keys create: server returned %d: %s\n", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		safeFprintln(stderr, auditHTTPError("audit keys create", resp.StatusCode, respBody))
 		return 1
 	}
 
@@ -271,7 +293,7 @@ func runAuditKeysCreateCommand(args []string, stdout, stderr io.Writer, stdin io
 		return 1
 	}
 
-	fmt.Fprintf(stdout, "key_id: %s\npublic_key: %s\n", key.KeyID, key.PublicKey)
+	safeFprintf(stdout, "key_id: %s\npublic_key: %s\n", key.KeyID, key.PublicKey)
 	return 0
 }
 
@@ -299,7 +321,7 @@ func runAuditKeysListCommand(args []string, stdout, stderr io.Writer, client *ht
 		return 1
 	}
 
-	target := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/auditEncryptionKeys"
+	target := auditEncryptionKeysURL(baseURL, orgID, "")
 	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "audit keys list: %v\n", err)
@@ -314,13 +336,9 @@ func runAuditKeysListCommand(args []string, stdout, stderr io.Writer, client *ht
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusUnauthorized {
-		fmt.Fprintln(stderr, "audit keys list: not logged in; run kei login first")
-		return 1
-	}
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintf(stderr, "audit keys list: server returned %d: %s\n", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		safeFprintln(stderr, auditHTTPError("audit keys list", resp.StatusCode, respBody))
 		return 1
 	}
 
@@ -346,7 +364,7 @@ func runAuditKeysListCommand(args []string, stdout, stderr io.Writer, client *ht
 		if displayName == "" {
 			displayName = k.Name
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.KeyID, k.PublicKey, displayName, k.State, k.Kind, created)
+		safeFprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", k.KeyID, k.PublicKey, displayName, k.State, k.Kind, created)
 	}
 	_ = tw.Flush()
 	return 0
@@ -386,7 +404,7 @@ func runAuditKeysDisableCommand(args []string, stdout, stderr io.Writer, stdin i
 		return 1
 	}
 
-	target := baseURL + "/api/v1/organizations/" + url.PathEscape(orgID) + "/auditEncryptionKeys/" + url.PathEscape(keyID) + ":disable"
+	target := auditEncryptionKeysURL(baseURL, orgID, "/"+url.PathEscape(keyID)+":disable")
 	httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, target, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "audit keys disable: %v\n", err)
@@ -403,7 +421,7 @@ func runAuditKeysDisableCommand(args []string, stdout, stderr io.Writer, stdin i
 
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		fmt.Fprintf(stderr, "audit keys disable: server returned %d: %s\n", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		safeFprintln(stderr, auditHTTPError("audit keys disable", resp.StatusCode, respBody))
 		return 1
 	}
 

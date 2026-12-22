@@ -89,10 +89,12 @@ func fakeDoctorProbes(t *testing.T, files map[string][]byte) doctorProbes {
 		upgradeRelease: func() (string, string, error) {
 			return "", "", errors.New("offline")
 		},
-		binaryVersion:       func(string, string) (string, bool) { return "", false },
-		configPath:          "/home/test/.config/kei/config.yaml",
-		registry:            harness.NewRegistry(),
-		heartbeatFromServer: func(config runtimeConfig, _ credentialStore) (*time.Time, error) { return nil, errHeartbeatNotAvailable },
+		binaryVersion: func(string, string) (string, bool) { return "", false },
+		configPath:    "/home/test/.config/kei/config.yaml",
+		registry:      harness.NewRegistry(),
+		heartbeatFromServer: func(config runtimeConfig, _ credentialStore) (*time.Time, error) {
+			return nil, errHeartbeatNotAvailable
+		},
 	}
 }
 
@@ -710,5 +712,97 @@ func TestDoctorRejectsArguments(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := runDoctorCommand([]string{"extra"}, &stdout, &stderr); code != 2 {
 		t.Fatalf("exit %d, want 2", code)
+	}
+}
+
+// --- HAI-1522: kei doctor compares the service's OpenCode config env with
+// the invoking shell's.
+
+const doctorTestDefaultConfigPath = "/home/test/.config/kei/config.yaml"
+
+// doctorTestPlist builds a launchd definition with the given --config path
+// and extra EnvironmentVariables pairs.
+func doctorTestPlist(configPath, extraEnv string) []byte {
+	return []byte(`<plist version="1.0">
+<dict>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/kei</string>
+		<string>runtime</string>
+		<string>heartbeat</string>
+		<string>--config</string>
+		<string>` + configPath + `</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/usr/local/bin:/usr/bin:/bin</string>
+` + extraEnv + `	</dict>
+</dict>
+</plist>`)
+}
+
+// doctorTestUnit builds a systemd user unit with the given --config path and
+// extra Environment= lines.
+func doctorTestUnit(configPath, extraEnv string) []byte {
+	return []byte(`[Unit]
+Description=Kei Runtime Service
+
+[Service]
+Type=simple
+ExecStart=/opt/kei runtime heartbeat --config ` + configPath + `
+` + extraEnv + `Restart=always
+`)
+}
+
+func TestCheckServiceConfigEnv(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	p := fakeDoctorProbes(t, nil)
+	p.getenv = func(key string) string {
+		if key == "XDG_CONFIG_HOME" {
+			return "relative"
+		}
+		return ""
+	}
+	r, _ := checkServiceConfigEnv(p)
+	if r.Status != doctorWarn || !strings.Contains(r.Detail, "relative") {
+		t.Fatalf("unexpected result: %+v", r)
+	}
+}
+
+func TestCheckServiceConfigEnvRememberedFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	xdg := filepath.Join(home, "xdg")
+	if err := os.MkdirAll(filepath.Join(xdg, "opencode"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := harness.Env{Home: home, Getenv: func(key string) string {
+		if key == "XDG_CONFIG_HOME" {
+			return xdg
+		}
+		return ""
+	}}
+	if err := harness.RememberOpenCodeFolders(env, true); err != nil {
+		t.Fatal(err)
+	}
+	p := fakeDoctorProbes(t, nil)
+	p.harnessEnv.Home = home
+	p.getenv = func(string) string { return "" }
+	r, _ := checkServiceConfigEnv(p)
+	if r.Status != doctorPass || !strings.Contains(r.Detail, filepath.Join(xdg, "opencode")) {
+		t.Fatalf("unexpected result: %+v", r)
+	}
+	p.getenv = func(key string) string {
+		if key == "XDG_CONFIG_HOME" {
+			return filepath.Join(home, ".config")
+		}
+		return ""
+	}
+	r, _ = checkServiceConfigEnv(p)
+	if r.Status != doctorPass {
+		t.Fatalf("explicit default warned: %+v", r)
 	}
 }

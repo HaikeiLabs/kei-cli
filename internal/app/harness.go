@@ -40,6 +40,9 @@ var harnessGroup = commandGroup{
 	},
 }
 
+// usageHarness is the kei help entry for kei harness.
+var usageHarness = registerUsage(usageAreaLogin, 60, "kei harness add|list|remove|sync [--installation ID] [--harness kind] [--dry-run | --check [--json]] [--install-skills]", "connect a coding harness and sync its skills")
+
 func runHarnessCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := harnessGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -90,7 +93,7 @@ func harnessRequest(ctx context.Context, client *http.Client, baseURL, token, me
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := readResponse(resp.Body, 4<<20)
 	return payload, resp.StatusCode, err
 }
 
@@ -159,7 +162,7 @@ func runHarnessAdd(args []string, stdout, stderr io.Writer, client *http.Client,
 		fmt.Fprintf(stderr, "harness add: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Added %s harness (%s) for agent %s.\n", result.Kind, result.AgentName, result.AgentID)
+	safeFprintf(stdout, "Added %s harness (%s) for agent %s.\n", result.Kind, result.AgentName, result.AgentID)
 	return 0
 }
 
@@ -196,7 +199,7 @@ func defaultAgentID(client *http.Client, baseURL, token, installationID string) 
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	statusCode, body, err := doRequest(client, req, 4<<10)
+	statusCode, body, err := doRequest(client, req)
 	if err != nil {
 		return "", err
 	}
@@ -283,9 +286,9 @@ func runHarnessList(args []string, stdout, stderr io.Writer, client *http.Client
 		}
 		for _, h := range harnesses {
 			if h.LastSyncedAt != "" {
-				fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID, h.LastSyncedAt)
+				safeFprintf(stdout, "%s\t%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID, h.LastSyncedAt)
 			} else {
-				fmt.Fprintf(stdout, "%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID)
+				safeFprintf(stdout, "%s\t%s\t%s\n", h.AgentName, h.Kind, h.AgentID)
 			}
 		}
 	}
@@ -409,6 +412,10 @@ func responseError(payload []byte, status int, err error) string {
 }
 
 func harnessResponseError(payload []byte, status int, err error) string {
+	return terminalSafe(rawHarnessResponseError(payload, status, err))
+}
+
+func rawHarnessResponseError(payload []byte, status int, err error) string {
 	if err != nil {
 		return err.Error()
 	}
@@ -456,18 +463,61 @@ func bundleFetchHint(detail string) string {
 	}
 }
 
-// toolDefinition captures the fields of a single tool in a tool-manifest/v2
-// document for --manifest dry-run listing and the eventual catalog PUT.
-type toolDefinition struct {
-	Name                 string   `json:"name"`
-	Route                string   `json:"route"`
-	Source               string   `json:"source,omitempty"`
-	RequiredCapabilities []string `json:"required_capabilities,omitempty"`
-	ResourceTypes        []string `json:"resource_types,omitempty"`
-	OperationClass       string   `json:"operation_class,omitempty"`
-	Service              string   `json:"service,omitempty"`
-	Description          string   `json:"description,omitempty"`
-	Enabled              *bool    `json:"enabled,omitempty"`
+// Tool-manifest schema and media-type identifiers. kei.tool-manifest/v4 is
+// the only supported format: v2 and v3 were sunset and the catalog accepts
+// nothing else. The file is PUT byte for byte, so nothing but the schema and
+// the dry-run listing fields are decoded.
+const (
+	toolManifestSchemaV4     = "kei.tool-manifest/v4"
+	toolManifestV4Accept     = "application/vnd.kei.tool-manifest.v4+json"
+	toolManifestSchemaHeader = "X-Kei-Tool-Manifest-Schema"
+)
+
+// manifestToolEntry captures the fields of a single tool needed for --manifest
+// dry-run listing. Everything else is validated server-side.
+type manifestToolEntry struct {
+	Name           string `json:"name"`
+	OperationClass string `json:"operation_class,omitempty"`
+}
+
+// parsedToolManifest is a validated --manifest file. fileData holds the raw
+// bytes so the file can be PUT unchanged.
+type parsedToolManifest struct {
+	entries  []manifestToolEntry
+	fileData []byte
+}
+
+// parseToolManifest reads a tool-manifest file for --manifest. Only
+// kei.tool-manifest/v4 is accepted; v2 and v3 are refused with a
+// regenerate-as-v4 message and any other schema is named.
+func parseToolManifest(data []byte) (*parsedToolManifest, error) {
+	var header struct {
+		Schema string          `json:"schema"`
+		Tools  json.RawMessage `json:"tools"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, fmt.Errorf("invalid JSON: %v", err)
+	}
+	if header.Schema == "" {
+		return nil, fmt.Errorf("missing 'schema' field; the only supported schema is %s", toolManifestSchemaV4)
+	}
+	if header.Schema != toolManifestSchemaV4 {
+		if header.Schema == "kei.tool-manifest/v2" || header.Schema == "kei.tool-manifest/v3" {
+			return nil, fmt.Errorf("%s is no longer supported; regenerate the file as %s", header.Schema, toolManifestSchemaV4)
+		}
+		return nil, fmt.Errorf("unsupported schema %q; the only supported schema is %s", header.Schema, toolManifestSchemaV4)
+	}
+	if len(header.Tools) == 0 {
+		return nil, errors.New("missing 'tools' field")
+	}
+	var entries []manifestToolEntry
+	if err := json.Unmarshal(header.Tools, &entries); err != nil {
+		return nil, fmt.Errorf("'tools' must be a JSON array: %v", err)
+	}
+	if len(entries) == 0 {
+		return nil, errors.New("tools array is empty; nothing to sync")
+	}
+	return &parsedToolManifest{entries: entries, fileData: data}, nil
 }
 
 func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore, registry *harness.Registry) int {
@@ -479,7 +529,7 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 	lc := newCommandFlags("harness", "sync", "Sync harnesses", stdout, stderr)
 	configPath := lc.fs.String("config", defaultPath, "runtime configuration path")
 	kindFilter := lc.fs.String("harness", "", "only sync this harness kind")
-	manifestPath := lc.fs.String("manifest", "", "path to a tool manifest JSON file (requires --harness custom)")
+	manifestPath := lc.fs.String("manifest", "", "path to a kei.tool-manifest/v4 JSON file (requires --harness custom; older schemas are no longer accepted)")
 	dryRun := lc.fs.Bool("dry-run", false, "show changes without writing")
 	noHook := lc.fs.Bool("no-hook", false, "skip audit-hook installation")
 	check := lc.fs.Bool("check", false, "report drift between native config, the sync ledger and the current bundle; exit 1 on drift, 2 on error")
@@ -519,7 +569,7 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 		fmt.Fprintf(stderr, "--harness must be %s\n", harness.JoinOr(registry.Kinds()))
 		return 2
 	}
-	var manifestToolDefs []toolDefinition // populated by --manifest, used after config
+	var manifest *parsedToolManifest // populated by --manifest, used after config
 	if *manifestPath != "" {
 		if *kindFilter != "custom" {
 			fmt.Fprintln(stderr, "harness sync: --manifest requires --harness custom")
@@ -534,29 +584,16 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 			fmt.Fprintf(stderr, "harness sync: --manifest: read: %v\n", err)
 			return 2
 		}
-		var raw struct {
-			Tools json.RawMessage `json:"tools"`
-		}
-		if err := json.Unmarshal(data, &raw); err != nil {
-			fmt.Fprintf(stderr, "harness sync: --manifest: invalid JSON: %v\n", err)
+		parsed, err := parseToolManifest(data)
+		if err != nil {
+			fmt.Fprintf(stderr, "harness sync: --manifest: %v\n", err)
 			return 2
 		}
-		if len(raw.Tools) == 0 {
-			fmt.Fprintln(stderr, "harness sync: --manifest: missing 'tools' field")
-			return 2
-		}
-		if err := json.Unmarshal(raw.Tools, &manifestToolDefs); err != nil {
-			fmt.Fprintf(stderr, "harness sync: --manifest: 'tools' must be a JSON array: %v\n", err)
-			return 2
-		}
-		if len(manifestToolDefs) == 0 {
-			fmt.Fprintln(stderr, "harness sync: --manifest: tools array is empty; nothing to sync")
-			return 2
-		}
+		manifest = parsed
 		if *dryRun {
-			fmt.Fprintf(stdout, "Would sync %d tool(s) from %s:\n", len(manifestToolDefs), *manifestPath)
-			for _, t := range manifestToolDefs {
-				fmt.Fprintf(stdout, "  %s (%s)\n", t.Name, t.Route)
+			fmt.Fprintf(stdout, "Would sync %d tool(s) from %s:\n", len(manifest.entries), *manifestPath)
+			for _, t := range manifest.entries {
+				fmt.Fprintf(stdout, "  %s (%s)\n", t.Name, t.OperationClass)
 			}
 			return 0
 		}
@@ -573,8 +610,8 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 	if *check {
 		return checkHarnessDrift(context.Background(), config, *kindFilter, *jsonOutput, stdout, stderr, client, registry, harness.OSEnv(), time.Now)
 	}
-	if manifestToolDefs != nil {
-		return syncManifestTools(context.Background(), config, *manifestPath, manifestToolDefs, stdout, stderr, client)
+	if manifest != nil {
+		return syncManifestTools(context.Background(), config, *manifestPath, manifest, stdout, stderr, client)
 	}
 	code := syncHarnessBundle(context.Background(), config, *kindFilter, *dryRun, *noHook, stdout, stderr, client, registry, harness.OSEnv(), time.Now)
 	if code == 0 && !*dryRun {
@@ -583,31 +620,20 @@ func runHarnessSync(args []string, stdout, stderr io.Writer, client *http.Client
 	return code
 }
 
-// syncManifestTools PUTs the --manifest tool definitions to the Kei catalog.
-// It exits 0 on success, 1 on server error, 2 on client error.
-func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath string, tools []toolDefinition, stdout, stderr io.Writer, client *http.Client) int {
-	body := struct {
-		Schema   string           `json:"schema"`
-		SyncMode string           `json:"sync_mode"`
-		Tools    []toolDefinition `json:"tools"`
-	}{
-		Schema:   "kei.tool-manifest/v2",
-		SyncMode: "full",
-		Tools:    tools,
-	}
-	payload, err := json.Marshal(body)
-	if err != nil {
-		fmt.Fprintf(stderr, "harness sync: encode manifest: %v\n", err)
-		return 2
-	}
-
+// syncManifestTools PUTs the --manifest tool manifest file to the Kei catalog
+// byte for byte with the v4 Accept media type; the server validates everything
+// but the schema header. A 2xx only counts as success when the server
+// acknowledges kei.tool-manifest/v4; otherwise exit 1 and never retry. It
+// exits 0 on success, 1 on server error, 2 on client error.
+func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath string, manifest *parsedToolManifest, stdout, stderr io.Writer, client *http.Client) int {
 	endpoint := strings.TrimRight(config.ControlPlaneURL, "/") + "/api/v1/runtime/tools"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint, bytes.NewReader(manifest.fileData))
 	if err != nil {
 		fmt.Fprintf(stderr, "harness sync: create request: %v\n", err)
 		return 2
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", toolManifestV4Accept)
 	req.Header.Set("Authorization", "Bearer "+config.RuntimeToken)
 
 	resp, err := client.Do(req)
@@ -617,14 +643,18 @@ func syncManifestTools(ctx context.Context, config runtimeConfig, manifestPath s
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	respBody, err := readResponse(resp.Body, 64<<10)
 	if err != nil {
 		fmt.Fprintf(stderr, "harness sync: read response: %v\n", err)
 		return 1
 	}
 
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
-		fmt.Fprintf(stdout, "Synced %d tool(s) from %s to the Kei catalog.\n", len(tools), manifestPath)
+		if got := resp.Header.Get(toolManifestSchemaHeader); got != toolManifestSchemaV4 {
+			fmt.Fprintf(stderr, "harness sync: server did not acknowledge %s (%s: %q)\n", toolManifestSchemaV4, toolManifestSchemaHeader, got)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Synced %d tool(s) from %s to the Kei catalog.\n", len(manifest.entries), manifestPath)
 		return 0
 	}
 
@@ -659,13 +689,34 @@ func checkHarnessDrift(ctx context.Context, config runtimeConfig, kindFilter str
 		for _, h := range harnesses {
 			rendered, err := h.Render(bundle)
 			if err != nil {
-				fmt.Fprintf(stderr, "harness sync --check: %v\n", err)
-				return 2
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+				continue
+			}
+			if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
+				stale, err := harness.CursorStaleAllows(env, rendered)
+				if err != nil {
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+					continue
+				}
+				if len(stale) > 0 {
+					var entries []harness.DriftEntry
+					file := ""
+					if targets, err := h.Targets(env); err == nil && len(targets) > 0 {
+						file = targets[0].Path
+					}
+					for _, pattern := range stale {
+						entries = append(entries, harness.DriftEntry{File: file, Effect: "allow", Entry: pattern})
+					}
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftDetected, Stale: entries})
+				} else {
+					report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftUnsupported})
+				}
+				continue
 			}
 			drift, err := harness.CheckDrift(h, env, rendered)
 			if err != nil {
-				fmt.Fprintf(stderr, "harness sync --check: %s: %v\n", h.Kind(), err)
-				return 2
+				report.Add(harness.Drift{Kind: h.Kind(), Status: harness.DriftError, Error: safeSyncDetail(err)})
+				continue
 			}
 			report.Add(drift)
 		}
@@ -730,7 +781,7 @@ func fetchHarnessBundle(ctx context.Context, config runtimeConfig, client *http.
 	if err != nil {
 		return bundle, nil, fmt.Errorf("fetch bundle: %w", err)
 	}
-	payload, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	payload, readErr := readResponse(resp.Body, 8<<20)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		return bundle, nil, fmt.Errorf("read bundle: %w", readErr)
@@ -748,7 +799,7 @@ func fetchHarnessBundle(ctx context.Context, config runtimeConfig, client *http.
 		if err != nil {
 			return bundle, nil, fmt.Errorf("fetch v1 bundle: %w", err)
 		}
-		payload, readErr = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		payload, readErr = readResponse(resp.Body, 8<<20)
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return bundle, nil, fmt.Errorf("read v1 bundle: %w", readErr)
@@ -826,6 +877,50 @@ func selectHarnesses(registry *harness.Registry, env harness.Env, kindFilter str
 	return []harness.Harness{h}, nil
 }
 
+type syncReportStatusError struct{ Status int }
+
+func (e *syncReportStatusError) Error() string { return fmt.Sprintf("HTTP %d", e.Status) }
+
+func safeSyncDetail(err error) string {
+	var file *harness.SyncFileError
+	if errors.As(err, &file) {
+		return safeSyncPath(file.Path) + ": " + file.Detail
+	}
+	var path *os.PathError
+	if errors.As(err, &path) {
+		detail := "file operation failed"
+		if errors.Is(err, os.ErrPermission) {
+			detail = "permission denied"
+		} else if errors.Is(err, os.ErrNotExist) {
+			detail = "file not found"
+		}
+		return safeSyncPath(path.Path) + ": " + detail
+	}
+	var status *syncReportStatusError
+	if errors.As(err, &status) {
+		return fmt.Sprintf("HTTP %d", status.Status)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "request timed out"
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return "permission denied"
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) {
+		return "network request failed"
+	}
+	return "operation failed"
+}
+func safeSyncPath(path string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 32 || r == 127 {
+			return '?'
+		}
+		return r
+	}, path)
+}
+
 func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter string, dryRun, noHook bool, stdout, stderr io.Writer, client *http.Client, registry *harness.Registry, env harness.Env, now func() time.Time) int {
 	bundle, payload, err := fetchHarnessBundle(ctx, config, client)
 	if err != nil {
@@ -833,8 +928,15 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		return 1
 	}
 	if !bundle.NotAfter.After(now()) {
-		if err := registry.ExpireEntries(env, now()); err != nil {
-			fmt.Fprintf(stderr, "harness sync: remove expired allows: %v\n", err)
+		if err := registry.ExpireEntriesWithOutput(env, now(), stdout); err != nil {
+			var failures *harness.ExpiryErrors
+			if errors.As(err, &failures) {
+				for _, failure := range failures.Failures {
+					fmt.Fprintf(stderr, "harness sync: %s: apply_failed: %s\n", failure.Kind, safeSyncDetail(failure.Err))
+				}
+			} else {
+				fmt.Fprintf(stderr, "harness sync: remove expired allows: %s\n", safeSyncDetail(err))
+			}
 			return 1
 		}
 		fmt.Fprintln(stdout, "Harness policy bundle expired; removed Kei-written allow entries. Run kei harness sync after renewing the runtime bundle.")
@@ -851,17 +953,49 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 		fmt.Fprintln(stdout, "No harness kinds detected locally; use --harness KIND to sync a specific one.")
 		return 0
 	}
-	var desktopApplied bool
+	var desktopApplied, failed bool
 	for _, h := range harnesses {
 		rendered, err := h.Render(bundle)
 		if err != nil {
-			fmt.Fprintf(stderr, "harness sync: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "harness sync: %s: render_failed: %s\n", h.Kind(), safeSyncDetail(err))
+			failed = true
+			continue
+		}
+		if h.Kind() == "cursor" && len(rendered.NotEnforceable) > 0 {
+			stale, err := harness.CursorStaleAllows(env, rendered)
+			if err == nil {
+				err = harness.RemoveCursorStaleAllows(env, stale, dryRun, now())
+			}
+			if err != nil {
+				fmt.Fprintf(stderr, "harness sync: cursor: apply_failed: %s\n", safeSyncDetail(err))
+				if targets, targetErr := h.Targets(env); targetErr == nil && len(targets) > 0 {
+					for _, pattern := range stale {
+						fmt.Fprintf(stdout, "Cursor: remove old allow rule %s from %s by hand\n", safeSyncPath(pattern), safeSyncPath(targets[0].Path))
+					}
+				}
+				failed = true
+				continue
+			}
+			for _, pattern := range stale {
+				if dryRun {
+					fmt.Fprintf(stdout, "Cursor: would remove old allow rule %s; add it again yourself if you still want it (would record in %s)\n", safeSyncPath(pattern), safeSyncPath(harness.RemovalLogPath(env)))
+				} else {
+					fmt.Fprintf(stdout, "Cursor: removed old allow rule %s; add it again yourself if you still want it (recorded in %s)\n", safeSyncPath(pattern), safeSyncPath(harness.RemovalLogPath(env)))
+				}
+			}
+			if kindFilter != "" {
+				fmt.Fprintln(stderr, "harness sync: cursor: not_supported_for_policies")
+				failed = true
+			} else {
+				fmt.Fprintln(stdout, "cursor: not supported for these policies")
+			}
+			continue
 		}
 		result, err := h.Apply(ctx, rendered, harness.ApplyOpts{Env: env, DryRun: dryRun, NoHook: noHook, Out: stdout, Now: now()})
 		if err != nil {
-			fmt.Fprintf(stderr, "harness sync: %v\n", err)
-			return 1
+			fmt.Fprintf(stderr, "harness sync: %s: apply_failed: %s\n", h.Kind(), safeSyncDetail(err))
+			failed = true
+			continue
 		}
 		if result.Skipped {
 			printLines(stdout, result.Notes)
@@ -880,17 +1014,19 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 			// successful local sync against the installation instead.
 			if registered := findRegisteredHarness(bundle, h.Kind()); registered != nil {
 				if err := reportHarnessSync(ctx, client, config, *registered, bundle, payload, now()); err != nil {
-					fmt.Fprintf(stderr, "harness sync: report sync for %s: %v\n", registered.AgentID, err)
-					return 1
+					fmt.Fprintf(stderr, "harness sync: %s: report_failed: %s\n", h.Kind(), safeSyncDetail(err))
+					failed = true
+					continue
 				}
 				// HAI-641: the skills inventory is advisory. Until the catalog
 				// accepts installed_skills, a 400/404 only warns.
 				if err := reportInstalledSkills(ctx, client, config, registered.AgentID); err != nil {
-					fmt.Fprintf(stderr, "harness sync: report installed skills for %s: %v\n", registered.AgentID, err)
+					safeFprintf(stderr, "harness sync: report installed skills for %s: %v\n", registered.AgentID, err)
 				}
 			} else if err := reportDesktopHarnessSync(ctx, client, config, h.Kind(), bundle, payload, now()); err != nil {
-				fmt.Fprintf(stderr, "harness sync: report desktop sync for %s: %v\n", h.Kind(), err)
-				return 1
+				fmt.Fprintf(stderr, "harness sync: %s: report_failed: %s\n", h.Kind(), safeSyncDetail(err))
+				failed = true
+				continue
 			}
 		}
 		printLines(stdout, result.Notes)
@@ -908,6 +1044,9 @@ func syncHarnessBundle(ctx context.Context, config runtimeConfig, kindFilter str
 	// kei skills install exits non-zero on it.
 	if err := installOrgSkills(ctx, config, bundle, harnesses, dryRun, true, stdout, stderr, env, now()); err != nil {
 		fmt.Fprintf(stderr, "harness sync: skills not installed: %v (retry with kei skills install)\n", err)
+	}
+	if failed {
+		return 1
 	}
 	return 0
 }
@@ -1022,7 +1161,7 @@ func reportHarnessSync(ctx context.Context, client *http.Client, config runtimeC
 		return err
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("runtime sync report returned HTTP %d", status)
+		return &syncReportStatusError{Status: status}
 	}
 	return nil
 }
@@ -1079,7 +1218,7 @@ func reportDesktopHarnessSync(ctx context.Context, client *http.Client, config r
 		return err
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("runtime desktop sync report returned HTTP %d", status)
+		return &syncReportStatusError{Status: status}
 	}
 	return nil
 }

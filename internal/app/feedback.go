@@ -21,6 +21,12 @@ import (
 
 const maxFeedbackRequestBytes = 4 << 20
 
+// maxTranscriptBytes is the trim budget for one exported transcript: the 4 MiB
+// request limit minus headroom for the multipart form fields and the encoding
+// overhead around the evidence parts, so a transcript trimmed to it always
+// leaves room for the rest of the request.
+const maxTranscriptBytes = maxFeedbackRequestBytes - 64<<10
+
 // feedbackStdinIsTerminal reports whether stdin is an interactive terminal.
 // Package-level like feedbackTranscriptDeps so tests can fake a TTY; the
 // production value reuses the shared isTerminalReader check.
@@ -43,6 +49,9 @@ type feedbackSubmissionResponse struct {
 	ReceivedAt string `json:"received_at"`
 }
 
+// usageFeedback is the kei help entry for kei feedback.
+var usageFeedback = registerUsage(usageAreaOther, 130, "kei feedback --description TEXT [--file PATH] [--screenshot PATH] [--session PATH] [--export claude|claude-desktop|codex|opencode] [--yes]", "send product feedback (--session: repeatable file paths, or one session ID with --export; --export claude-desktop takes --file ZIP_OR_CONVERSATIONS_JSON and --session UUID_OR_NAME; transcripts are redacted before upload)")
+
 func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore, version string) int {
 	lc := newCommandFlags("", "feedback", "Submit a bug report with evidence", stdout, stderr)
 	description := lc.fs.String("description", "", "describe what happened and what you expected")
@@ -53,6 +62,8 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 	var sessions feedbackFiles
 	lc.fs.Var(&sessions, "session", "attach a session transcript file (repeatable), or a single session ID (uuid or exact name) when --export is set")
 	export := lc.fs.String("export", "", "locate and attach a redacted harness transcript: claude, claude-desktop, codex, or opencode")
+	last := lc.fs.Int("last", 0, "with --export, attach only the last N turns of the transcript")
+	noExport := lc.fs.Bool("no-export", false, "do not offer to attach the recent Claude Code chat transcript")
 	if rc, ok := parseLeaf(lc, args); !ok {
 		return rc
 	}
@@ -72,6 +83,38 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 	if *export != "" && *export != "claude" && *export != "claude-desktop" && *export != "codex" && *export != "opencode" {
 		fmt.Fprintln(stderr, "feedback: --export must be claude, claude-desktop, codex, or opencode")
 		return 2
+	}
+	if *last < 0 {
+		fmt.Fprintln(stderr, "feedback: --last must be a positive number of turns")
+		return 2
+	}
+	if *last > 0 && *export == "" {
+		fmt.Fprintln(stderr, "feedback: --last requires --export")
+		return 2
+	}
+
+	// One shared reader so an answer typed for the chat offer is not swallowed
+	// by a second bufio.Reader at the Send? prompt.
+	answers := bufio.NewReader(stdin)
+
+	// Interactively offer to attach the recent Claude Code chat when the user
+	// did not ask for an export explicitly. The offer is never made without a
+	// terminal (piped stdin, Claude Code's `!` prefix), is skipped with
+	// --no-export, and is skipped when --session files are attached explicitly
+	// (there --session means file paths, not export session IDs).
+	promptedChat := false
+	exportKind := *export
+	if *export == "" && !*noExport && len(sessions) == 0 && feedbackStdinIsTerminal(stdin) {
+		fmt.Fprint(stdout, "Attach your recent Claude Code chat to this report? [y/N] ")
+		answer, err := answers.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			fmt.Fprintf(stderr, "feedback: read confirmation: %v\n", err)
+			return 1
+		}
+		if answer = strings.TrimSpace(answer); strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+			promptedChat = true
+			exportKind = "claude"
+		}
 	}
 
 	// Build the evidence list. --file and --screenshot are attached as-is,
@@ -113,7 +156,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 		return outPath, nil
 	}
 
-	if *export != "" {
+	if exportKind != "" {
 		if len(sessions) > 1 {
 			fmt.Fprintln(stderr, "feedback: --export accepts at most one --session (a session ID)")
 			return 2
@@ -130,7 +173,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 			cleanup    func()
 			err        error
 		)
-		if *export == "claude-desktop" {
+		if exportKind == "claude-desktop" {
 			if len(files) != 1 {
 				fmt.Fprintln(stderr, "feedback: --export claude-desktop requires exactly one --file (the export .zip or its conversations.json)")
 				return 2
@@ -141,20 +184,39 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 				return 2
 			}
 		} else {
-			path, counts, sourceName, leak, cleanup, err = exportTranscript(context.Background(), *export, sessionID, deps)
+			path, counts, sourceName, leak, cleanup, err = exportTranscript(context.Background(), exportKind, sessionID, deps)
 		}
 		if err != nil {
-			fmt.Fprintf(stderr, "feedback: %v\n", err)
-			return 1
+			if promptedChat {
+				// The chat attachment was offered and accepted, but the
+				// transcript could not be located: warn and keep submitting the
+				// report instead of failing it.
+				fmt.Fprintf(stderr, "feedback: could not attach the Claude Code chat: %v\n", err)
+			} else {
+				fmt.Fprintf(stderr, "feedback: %v\n", err)
+				return 1
+			}
+		} else {
+			cleanups = append(cleanups, cleanup)
+			// Trim the transcript to the requested number of turns and to the
+			// request size budget before the upload is built. Oversized
+			// transcripts keep their newest turns; the dropped count is reported.
+			budgetRemoved, trimErr := trimTranscriptTurns(path, *last, maxTranscriptBytes)
+			if trimErr != nil {
+				fmt.Fprintf(stderr, "feedback: %v\n", trimErr)
+				return 1
+			}
+			if budgetRemoved > 0 {
+				fmt.Fprintf(stdout, "Trimmed %d oldest turns to fit 4 MiB\n", budgetRemoved)
+			}
+			redactionCountsByPath[path] = counts
+			displayNameByPath[path] = sourceName
+			if leak {
+				runtimeTokenLeak = true
+				leakLabels = append(leakLabels, exportKind)
+			}
+			allFiles = append(allFiles, path)
 		}
-		cleanups = append(cleanups, cleanup)
-		redactionCountsByPath[path] = counts
-		displayNameByPath[path] = sourceName
-		if leak {
-			runtimeTokenLeak = true
-			leakLabels = append(leakLabels, *export)
-		}
-		allFiles = append(allFiles, path)
 	} else {
 		for index, path := range sessions {
 			outPath, err := addRedacted(path, index)
@@ -231,7 +293,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 			return 1
 		}
 		fmt.Fprint(stdout, "Send? [y/N] ")
-		answer, err := bufio.NewReader(stdin).ReadString('\n')
+		answer, err := answers.ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			fmt.Fprintf(stderr, "feedback: read confirmation: %v\n", err)
 			return 1
@@ -310,7 +372,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusCreated {
 		message, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
-		fmt.Fprintf(stderr, "feedback: submission returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
+		safeFprintf(stderr, "feedback: submission returned %d: %s", response.StatusCode, strings.TrimSpace(string(message)))
 		return 1
 	}
 	var submitted feedbackSubmissionResponse
@@ -318,7 +380,7 @@ func runFeedbackCommand(args []string, stdout, stderr io.Writer, stdin io.Reader
 		fmt.Fprintf(stderr, "feedback: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Feedback submitted: %s\n", submitted.ReportID)
+	safeFprintf(stdout, "Feedback submitted: %s\n", submitted.ReportID)
 	return 0
 }
 

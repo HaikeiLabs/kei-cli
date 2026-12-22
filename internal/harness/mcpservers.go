@@ -136,7 +136,7 @@ func applyMCPServers(f fileHarness, r Rendered, env Env, out io.Writer, prior *m
 	}
 	merged, added, skipped, err := m.mergeMCPServers(base, remove, r.MCPConnectors)
 	if err != nil {
-		return nil, fmt.Errorf("render MCP servers into %s: %w", path, err)
+		return nil, syncFileError(path, base, err)
 	}
 	for _, name := range skipped {
 		fmt.Fprintf(out, "%s: MCP connector %q not rendered; %s already has a server with that name\n", f.displayName(), name, path)

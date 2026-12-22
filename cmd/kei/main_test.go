@@ -213,12 +213,23 @@ func TestProxyBundleFetchScriptContract(t *testing.T) {
 	}
 }
 
+// TestProxyBundleFetchVerifiesChecksum runs the shell test, so make test and
+// the Go test workflow cover checksum verification of the bundled archives.
+func TestProxyBundleFetchVerifiesChecksum(t *testing.T) {
+	scriptPath := filepath.Join(findRepoRoot(t), "scripts", "test-fetch-proxy.sh")
+	if out, err := exec.Command("bash", scriptPath).CombinedOutput(); err != nil {
+		t.Fatalf("test-fetch-proxy.sh failed: %v\n%s", err, out)
+	}
+}
+
 // TestKeiProxyPinMeetsMinimum guards the bundled kei-proxy floor: kei upgrade
 // installs the pinned proxy, and policies need operation-id grants (0.11+),
 // platform connector config (0.12.2), and model config that returns a secret
 // reference (0.13.0), which kei model-profiles --secret-name composes, and
-// connector secret locations from the catalog (0.14.0), and no local connector
-// index (0.15.0).
+// connector secret locations from the catalog (0.14.0), no local connector
+// index (0.15.0), and agent group denies on every local path (0.19.0), which
+// the kei diagnostics local opt-out (KEI_DIAGNOSTICS_FIRST_PARTY_DISABLED) also
+// needs.
 func TestKeiProxyPinMeetsMinimum(t *testing.T) {
 	src, err := os.ReadFile(filepath.Join(findRepoRoot(t), "KEI_PROXY_VERSION"))
 	if err != nil {
@@ -229,11 +240,11 @@ func TestKeiProxyPinMeetsMinimum(t *testing.T) {
 	if n, err := fmt.Sscanf(pin, "v%d.%d.%d", &got[0], &got[1], &got[2]); n != 3 || err != nil {
 		t.Fatalf("KEI_PROXY_VERSION %q is not vX.Y.Z: %v", pin, err)
 	}
-	minimum := [3]int{0, 15, 0}
+	minimum := [3]int{0, 19, 0}
 	for i := range got {
 		if got[i] != minimum[i] {
 			if got[i] < minimum[i] {
-				t.Fatalf("KEI_PROXY_VERSION %s is below the bundled minimum v0.15.0", pin)
+				t.Fatalf("KEI_PROXY_VERSION %s is below the bundled minimum v0.19.0", pin)
 			}
 			return
 		}

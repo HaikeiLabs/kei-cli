@@ -85,6 +85,9 @@ var directorySyncGroup = commandGroup{
 	},
 }
 
+// usageDirectorySync is the kei help entry for kei directory-sync.
+var usageDirectorySync = registerUsage(usageAreaWorkspaces, 140, "kei directory-sync get [--json] | set [--tenant-id G] [--client-id G] [--app-id G|--group-id G] [--dry-run=true|false] [--create-users=true|false] [--revoke=true|false] [--yes] | enable|disable [--yes] | report [--limit N] [--json]", "sync Entra (Azure AD) groups and users into the organization")
+
 func runDirectorySyncCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := directorySyncGroup.dispatch(args, stdout, stderr)
 	if handled {
@@ -311,7 +314,7 @@ func runDirectorySyncReport(args []string, stdout, stderr io.Writer, client *htt
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(table, "START_TIME\tRESULT\tDRY_RUN\tGROUPS_CREATED\tMEMBERS_ADDED\tREVOKED\tUSERS_CREATED\tWOULD_CREATE\tERROR")
 	for _, run := range runs {
-		fmt.Fprintf(table, "%s\t%s\t%t\t%d\t%d\t%d\t%d\t%d\t%s\n", run.StartTime, run.Result, run.DryRun,
+		safeFprintf(table, "%s\t%s\t%t\t%d\t%d\t%d\t%d\t%d\t%s\n", run.StartTime, run.Result, run.DryRun,
 			run.Stats["groups_created"], run.Stats["members_added"], run.Stats["memberships_revoked"],
 			run.Stats["users_created"], run.Stats["would_create"], run.Error)
 	}
@@ -348,17 +351,17 @@ func printDirectorySync(command string, payload []byte, stdout, stderr io.Writer
 		return 1
 	}
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(table, "provider:\t%s\n", ds.Provider)
-	fmt.Fprintf(table, "tenant_id:\t%s\n", ds.TenantID)
-	fmt.Fprintf(table, "client_id:\t%s\n", ds.ClientID)
-	fmt.Fprintf(table, "app_id:\t%s\n", ds.AppID)
-	fmt.Fprintf(table, "group_id:\t%s\n", ds.GroupID)
-	fmt.Fprintf(table, "enabled:\t%t\n", ds.Enabled)
-	fmt.Fprintf(table, "dry_run:\t%t\n", ds.DryRun)
-	fmt.Fprintf(table, "create_users:\t%t\n", ds.CreateUsers)
-	fmt.Fprintf(table, "revoke:\t%t\n", ds.Revoke)
-	fmt.Fprintf(table, "version:\t%d\n", ds.Version)
-	fmt.Fprintf(table, "update_time:\t%s\n", ds.UpdateTime)
+	safeFprintf(table, "provider:\t%s\n", ds.Provider)
+	safeFprintf(table, "tenant_id:\t%s\n", ds.TenantID)
+	safeFprintf(table, "client_id:\t%s\n", ds.ClientID)
+	safeFprintf(table, "app_id:\t%s\n", ds.AppID)
+	safeFprintf(table, "group_id:\t%s\n", ds.GroupID)
+	safeFprintf(table, "enabled:\t%t\n", ds.Enabled)
+	safeFprintf(table, "dry_run:\t%t\n", ds.DryRun)
+	safeFprintf(table, "create_users:\t%t\n", ds.CreateUsers)
+	safeFprintf(table, "revoke:\t%t\n", ds.Revoke)
+	safeFprintf(table, "version:\t%d\n", ds.Version)
+	safeFprintf(table, "update_time:\t%s\n", ds.UpdateTime)
 	_ = table.Flush()
 	if ds.LastRun == nil {
 		fmt.Fprintln(stdout, "last_run: none yet")
@@ -367,14 +370,14 @@ func printDirectorySync(command string, payload []byte, stdout, stderr io.Writer
 	run := ds.LastRun
 	fmt.Fprintln(stdout, "last_run:")
 	table = tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(table, "  start_time:\t%s\n", run.StartTime)
-	fmt.Fprintf(table, "  result:\t%s\n", run.Result)
-	fmt.Fprintf(table, "  dry_run:\t%t\n", run.DryRun)
+	safeFprintf(table, "  start_time:\t%s\n", run.StartTime)
+	safeFprintf(table, "  result:\t%s\n", run.Result)
+	safeFprintf(table, "  dry_run:\t%t\n", run.DryRun)
 	if run.Error != "" {
-		fmt.Fprintf(table, "  error:\t%s\n", run.Error)
+		safeFprintf(table, "  error:\t%s\n", run.Error)
 	}
 	if stats := keyStatsLine(run.Stats); stats != "" {
-		fmt.Fprintf(table, "  stats:\t%s\n", stats)
+		safeFprintf(table, "  stats:\t%s\n", stats)
 	}
 	_ = table.Flush()
 	fmt.Fprintln(stdout, "Run `kei directory-sync report` for the full run.")
@@ -395,12 +398,12 @@ func keyStatsLine(stats map[string]int64) string {
 
 func printDirectorySyncRun(stdout io.Writer, run directorySyncRun) {
 	table := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintf(table, "start_time:\t%s\n", run.StartTime)
-	fmt.Fprintf(table, "end_time:\t%s\n", run.EndTime)
-	fmt.Fprintf(table, "result:\t%s\n", run.Result)
-	fmt.Fprintf(table, "dry_run:\t%t\n", run.DryRun)
+	safeFprintf(table, "start_time:\t%s\n", run.StartTime)
+	safeFprintf(table, "end_time:\t%s\n", run.EndTime)
+	safeFprintf(table, "result:\t%s\n", run.Result)
+	safeFprintf(table, "dry_run:\t%t\n", run.DryRun)
 	if run.Error != "" {
-		fmt.Fprintf(table, "error:\t%s\n", run.Error)
+		safeFprintf(table, "error:\t%s\n", run.Error)
 	}
 	_ = table.Flush()
 	if len(run.Stats) > 0 {
@@ -412,7 +415,7 @@ func printDirectorySyncRun(stdout io.Writer, run directorySyncRun) {
 		sort.Strings(keys)
 		table = tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		for _, key := range keys {
-			fmt.Fprintf(table, "  %s:\t%d\n", key, run.Stats[key])
+			safeFprintf(table, "  %s:\t%d\n", key, run.Stats[key])
 		}
 		_ = table.Flush()
 	}
@@ -425,10 +428,10 @@ func printDirectorySyncRun(stdout io.Writer, run directorySyncRun) {
 	} else {
 		fmt.Fprintln(stdout, heading)
 		for _, change := range run.Changes {
-			fmt.Fprintf(stdout, "  %s → %s\n", change.Action, change.Target)
+			safeFprintf(stdout, "  %s → %s\n", change.Action, change.Target)
 		}
 	}
 	if run.ChangesTruncated {
-		fmt.Fprintf(stdout, "Only the first %d changes are listed; the run recorded more.\n", len(run.Changes))
+		safeFprintf(stdout, "Only the first %d changes are listed; the run recorded more.\n", len(run.Changes))
 	}
 }

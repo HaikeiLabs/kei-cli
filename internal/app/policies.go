@@ -126,6 +126,7 @@ type createPolicySelectorV2 struct {
 	Source      string `json:"source,omitempty"`
 	ConnectorID string `json:"connector_id,omitempty"`
 	Capability  string `json:"capability,omitempty"`
+	Resource    string `json:"resource,omitempty"`
 }
 
 type updatePolicyRequest struct {
@@ -258,12 +259,12 @@ func (s *policySession) request(method, endpoint string, body any) ([]byte, erro
 		return nil, withCLIUpgradeHint(s.client, err)
 	}
 	defer resp.Body.Close()
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	payload, err := readResponse(resp.Body, 4<<20)
 	if err != nil {
 		return nil, withCLIUpgradeHint(s.client, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, withCLIUpgradeHint(s.client, fmt.Errorf("%s (HTTP %d)", policyErrorMessage(payload), resp.StatusCode))
+		return nil, withCLIUpgradeHint(s.client, &policyHTTPError{Status: resp.StatusCode, Message: policyErrorMessage(payload)})
 	}
 	return payload, nil
 }
@@ -278,11 +279,20 @@ var policyGroup = commandGroup{
 		{name: "list", summary: "List policies"},
 		{name: "get", summary: "Get a policy by ID"},
 		{name: "create", summary: "Create a policy"},
+		{name: "update", summary: "Update a policy's target, effect or enabled state"},
 		{name: "delete", summary: "Delete a policy"},
 		{name: "test", summary: "Test what Kei decides for a call"},
+		{name: "explain", summary: "Explain which rule decides a call"},
+		{name: "file", summary: "Print the workspace's policies as a HuJSON file"},
 		{name: "migration-report", summary: "Show ADR-038 policy migration report (dry run)"},
 	},
 }
+
+// usagePolicy is the kei help entry for kei policy.
+var usagePolicy = registerUsage(usageAreaPolicies, 10, "kei policy list|get|create|update|delete|test|explain|file|migration-report --workspace WORKSPACE", "manage policies (get/update/delete accept ID or name; create: --group GROUP --allow|--deny TARGET; update POLICY [--allow|--deny TARGET] [--enabled true|false] [--json]; test|explain: --as WHO TARGET; file [--out FILE]; migration-report: read-only dry run)")
+
+// usagePolicies is the kei help entry for the deprecated kei policies alias.
+var usagePolicies = registerUsage(usageAreaPolicies, 20, "kei policies list|get|create|update|delete|import --workspace WORKSPACE", "deprecated alias: use kei policy")
 
 func runPolicyCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := policyGroup.dispatch(args, stdout, stderr)
@@ -298,8 +308,14 @@ func runPolicyCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, 
 		return runPolicyCreate(rest, stdout, stderr, client, store)
 	case "delete":
 		return runPoliciesDelete("policy", rest, stdout, stderr, client, store)
+	case "update":
+		return runPolicyUpdate(rest, stdout, stderr, client, store)
 	case "test":
 		return runPolicyTest(rest, stdout, stderr, client, store)
+	case "explain":
+		return runPolicyExplain(rest, stdout, stderr, client, store)
+	case "file":
+		return runPolicyFile(rest, stdout, stderr, client, store)
 	case "migration-report":
 		return runPolicyMigrationReport(rest, stdout, stderr, client, store)
 	default:
@@ -508,7 +524,7 @@ func runPoliciesList(group string, args []string, stdout, stderr io.Writer, clie
 		if p.Enabled {
 			enabled = "yes"
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
+		safeFprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
 	}
 	_ = table.Flush()
 	return 0
@@ -562,14 +578,14 @@ func runPoliciesGet(group string, args []string, stdout, stderr io.Writer, clien
 	if p.Enabled {
 		enabled = "yes"
 	}
-	fmt.Fprintf(stdout, "ID:          %s\nName:        %s\nSource:      %s\nTarget:      %s\nEffect:      %s\nEnabled:     %s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
+	safeFprintf(stdout, "ID:          %s\nName:        %s\nSource:      %s\nTarget:      %s\nEffect:      %s\nEnabled:     %s\n", p.ID, p.Name, p.srcDisplay(), p.dstDisplay(), p.effectDisplay(), enabled)
 	if p.Description != "" {
-		fmt.Fprintf(stdout, "Description: %s\n", p.Description)
+		safeFprintf(stdout, "Description: %s\n", p.Description)
 	}
 	if p.AgentID != nil {
-		fmt.Fprintf(stdout, "Agent:       %s\n", *p.AgentID)
+		safeFprintf(stdout, "Agent:       %s\n", *p.AgentID)
 	}
-	fmt.Fprintf(stdout, "Created:     %s\nUpdated:     %s\n", p.CreatedAt, p.UpdatedAt)
+	safeFprintf(stdout, "Created:     %s\nUpdated:     %s\n", p.CreatedAt, p.UpdatedAt)
 	return 0
 }
 
@@ -583,6 +599,7 @@ func runPoliciesCreate(args []string, stdout, stderr io.Writer, client *http.Cli
 	lc.fs.Int("priority", 0, "deprecated and ignored: deny always wins")
 	description := lc.fs.String("description", "", "policy description")
 	lc.fs.String("agent-id", "", "deprecated and ignored: add the agent to a group instead")
+	yesFlag(lc.fs) // accepted for symmetry with the other mutating commands; create has no prompt to skip
 	jsonOutput := jsonFlag(lc.fs)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
@@ -635,7 +652,7 @@ func runPoliciesCreate(args []string, stdout, stderr io.Writer, client *http.Cli
 		fmt.Fprintf(stderr, "policies create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, *srcPattern, *dstPattern, *effect, created.ID)
+	safeFprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, *srcPattern, *dstPattern, *effect, created.ID)
 	return 0
 }
 
@@ -666,6 +683,9 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 	deny := lc.fs.String("deny", "", "target to deny")
 	connectorFlag := lc.fs.String("connector", "", "with --allow tool:NAME: connector (ID or name) whose credential the tool may receive")
 	noConnector := lc.fs.Bool("no-connector", false, "with --allow tool:NAME: grant the tool without connector credentials")
+	capability := lc.fs.String("capability", "", "with --connector: exact connector operation this tool may use")
+	resource := lc.fs.String("resource", "", "with --capability: exact opaque resource string this operation may target")
+	yesFlag(lc.fs) // accepted for symmetry with the other mutating commands; create has no prompt to skip
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -693,13 +713,17 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 		return 2
 	}
 	tool, isToolGrant := toolGrantName(target, effect)
-	if *connectorFlag != "" || *noConnector {
+	if *connectorFlag != "" || *noConnector || *capability != "" || *resource != "" {
 		if !isToolGrant {
-			fmt.Fprintln(stderr, "policy create: --connector and --no-connector apply only to --allow tool:NAME")
+			fmt.Fprintln(stderr, "policy create: --connector, --no-connector, --capability, and --resource apply only to --allow tool:NAME")
 			return 2
 		}
 		if *connectorFlag != "" && *noConnector {
 			fmt.Fprintln(stderr, "policy create: --connector and --no-connector cannot be used together")
+			return 2
+		}
+		if (*capability != "" || *resource != "") && (*connectorFlag == "" || *noConnector || *capability == "" || *resource == "") {
+			fmt.Fprintln(stderr, "policy create: --capability and --resource must be supplied together with --connector")
 			return 2
 		}
 	}
@@ -728,6 +752,10 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 		}
 		if chosen != nil {
 			request.SelectorV2 = &createPolicySelectorV2{Tool: tool, ConnectorID: chosen.ID}
+			if *capability != "" {
+				request.SelectorV2.Capability = *capability
+				request.SelectorV2.Resource = *resource
+			}
 		}
 	}
 	payload, err := session.do(http.MethodPost, "", request, nil)
@@ -740,9 +768,9 @@ func runPolicyCreate(args []string, stdout, stderr io.Writer, client *http.Clien
 		fmt.Fprintf(stderr, "policy create: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, src, target, effect, created.ID)
+	safeFprintf(stdout, "Created policy %s (%s → %s, %s).\nPolicy ID: %s\n", created.Name, src, target, effect, created.ID)
 	if chosen != nil {
-		fmt.Fprintf(stdout, "Connector: %s (%s)\n", chosen.label(), chosen.ID)
+		safeFprintf(stdout, "Connector: %s (%s)\n", chosen.label(), chosen.ID)
 	}
 	return 0
 }
@@ -752,12 +780,15 @@ const policyCreateSummary = `Create a standing rule
 A tool permit can name the connector whose credential the tool may receive.
 Kei releases a connector credential only to a permit that names that
 connector; without one the tool call is allowed but gets no credential.
-When the workspace has exactly one connector it is used by default.
+When the workspace has exactly one connector it is used by default. Use
+--capability and --resource with --connector to scope one harness-tool
+operation to one exact opaque resource string.
 
 Examples:
   kei policy create --workspace Main --group Engineering --deny 'path:*.env'
   kei policy create --workspace Main --group db-readers --allow tool:mysql_query --connector mysql-seed
-  kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector`
+  kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector
+  kei policy create --workspace Main --group autogroup:member --allow tool:github.create_fix_pr --connector github --capability github.git.trees.create --resource repos/HaikeiLabs/kei-console`
 
 const connectorCredentialWarning = "This tool will not receive connector credentials"
 
@@ -830,14 +861,14 @@ func chooseToolGrantConnector(session *policySession, requested string, none boo
 	}
 	switch len(list) {
 	case 1:
-		fmt.Fprintf(stderr, "Using connector %s (%s), the only connector in this workspace. Pass --connector to choose another or --no-connector to grant the tool without connector credentials.\n", list[0].label(), list[0].ID)
+		safeFprintf(stderr, "Using connector %s (%s), the only connector in this workspace. Pass --connector to choose another or --no-connector to grant the tool without connector credentials.\n", list[0].label(), list[0].ID)
 		return &list[0], nil
 	case 0:
 		fmt.Fprintf(stderr, "Warning: %s: this workspace has no connectors.\n", connectorCredentialWarning)
 	default:
 		fmt.Fprintf(stderr, "Warning: %s. This workspace has %d connectors; pass --connector to name one:\n", connectorCredentialWarning, len(list))
 		for _, c := range list {
-			fmt.Fprintf(stderr, "  %s (%s)\n", c.label(), c.ID)
+			safeFprintf(stderr, "  %s (%s)\n", c.label(), c.ID)
 		}
 	}
 	return nil, nil
@@ -853,6 +884,10 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 	resourceID := lc.fs.String("resource-id", "", "with --connector: the exact resource the call touches")
 	toolArgs := lc.fs.String("tool-args", "", "with a connector tool target: JSON object of tool arguments, e.g. '{\"title\":\"Fix login\"}'")
 	jsonOutput := jsonFlag(lc.fs)
+	// Flags may come before or after the positional target; the flag package
+	// stops at the first positional argument, so move the flags to the front
+	// first (HAI-1442).
+	args = reorderInterspersedArgs(lc.fs, args)
 	rc, ok := parseLeaf(lc, args)
 	if !ok {
 		return rc
@@ -906,14 +941,12 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 	payload, err := session.request(http.MethodPost, endpoint, body)
 	if err != nil {
 		fmt.Fprintf(stderr, "policy test: %v\n", err)
+		if strings.HasPrefix(*as, "sp:") && strings.Contains(err.Error(), "not enabled in this organization and workspace") {
+			fmt.Fprintln(stderr, "Hint: bind the service principal first: kei service-principals bind NAME --installation ID --agent ID --workspace WORKSPACE")
+		}
 		return 1
 	}
-	var result struct {
-		Decision   string  `json:"decision"`
-		DecidedBy  string  `json:"decided_by"`
-		ReasonCode *string `json:"reason_code"`
-		Hint       *string `json:"hint"`
-	}
+	var result policyDecision
 	if err := json.Unmarshal(payload, &result); err != nil {
 		fmt.Fprintf(stderr, "policy test: decode response: %v\n", err)
 		return 1
@@ -924,19 +957,7 @@ func runPolicyTest(args []string, stdout, stderr io.Writer, client *http.Client,
 		_ = enc.Encode(result)
 		return 0
 	}
-	fmt.Fprintf(stdout, "Decision: %s\n", result.Decision)
-	if result.DecidedBy == "" {
-		fmt.Fprintln(stdout, "Deciding rule: (none)")
-	} else {
-		fmt.Fprintf(stdout, "Deciding rule: %s\n", result.DecidedBy)
-	}
-	if result.ReasonCode != nil && *result.ReasonCode != "" {
-		fmt.Fprintf(stdout, "Reason code: %s\n", *result.ReasonCode)
-	}
-	if result.Hint != nil && *result.Hint != "" {
-		fmt.Fprintln(stdout, "Hint:")
-		fmt.Fprintln(stdout, *result.Hint)
-	}
+	printPolicyDecision(stdout, result)
 	return 0
 }
 
@@ -1087,7 +1108,9 @@ func runPoliciesUpdate(args []string, stdout, stderr io.Writer, client *http.Cli
 		maskFields = append(maskFields, "target")
 	}
 	if set["effect"] {
-		maskFields = append(maskFields, "action")
+		// The catalog's update_mask names the field "effect"; the body
+		// carries it as "action" (HAI-1456).
+		maskFields = append(maskFields, "effect")
 	}
 	if set["enabled"] {
 		maskFields = append(maskFields, "enabled")
@@ -1110,7 +1133,7 @@ func runPoliciesUpdate(args []string, stdout, stderr io.Writer, client *http.Cli
 		fmt.Fprintf(stderr, "policies update: decode response: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Updated policy %s (%s).\n", updated.ID, updated.Name)
+	safeFprintf(stdout, "Updated policy %s (%s).\n", updated.ID, updated.Name)
 	return 0
 }
 

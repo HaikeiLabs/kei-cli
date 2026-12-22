@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,106 @@ import (
 	"sort"
 	"strings"
 )
+
+// SyncFileError exposes only a file path and a safe diagnostic to callers.
+type SyncFileError struct {
+	Path   string
+	Detail string
+	Err    error
+}
+
+func (e *SyncFileError) Error() string { return e.Detail }
+func (e *SyncFileError) Unwrap() error { return e.Err }
+
+// diagnosticJSONC preserves offsets and newlines while masking comments and
+// trailing commas, so errors never reveal values and name the original line.
+func diagnosticJSONC(data []byte) []byte {
+	out := append([]byte(nil), data...)
+	for i := 0; i < len(data); {
+		if data[i] == '"' {
+			i = stringEnd(data, i)
+			continue
+		}
+		if i+1 < len(data) && data[i] == '/' && data[i+1] == '/' {
+			j := i
+			for j < len(data) && data[j] != '\n' {
+				out[j] = ' '
+				j++
+			}
+			i = j
+			continue
+		}
+		if i+1 < len(data) && data[i] == '/' && data[i+1] == '*' {
+			end := bytes.Index(data[i+2:], []byte("*/"))
+			if end < 0 {
+				return out
+			}
+			j := i + 2 + end + 2
+			for k := i; k < j; k++ {
+				if out[k] != '\n' && out[k] != '\r' {
+					out[k] = ' '
+				}
+			}
+			i = j
+			continue
+		}
+		i++
+	}
+	for i := 0; i < len(out); {
+		if out[i] == '"' {
+			i = stringEnd(out, i)
+			continue
+		}
+		if out[i] == ',' {
+			j := i + 1
+			for j < len(out) && (out[j] == ' ' || out[j] == '\t' || out[j] == '\r' || out[j] == '\n') {
+				j++
+			}
+			if j < len(out) && (out[j] == '}' || out[j] == ']') {
+				out[i] = ' '
+			}
+		}
+		i++
+	}
+	return out
+}
+
+func syncFileError(path string, data []byte, err error) error {
+	detail := "unable to process file"
+	var syntax *json.SyntaxError
+	plain := data
+	if strings.HasSuffix(path, ".json") || strings.HasSuffix(path, ".jsonc") {
+		plain, _ = jsoncToJSON(data)
+	}
+	if errors.As(err, &syntax) {
+		if strings.HasSuffix(path, ".json") || strings.HasSuffix(path, ".jsonc") {
+			var value any
+			if diagnosticErr := json.Unmarshal(diagnosticJSONC(data), &value); diagnosticErr != nil {
+				var diagnosticSyntax *json.SyntaxError
+				if errors.As(diagnosticErr, &diagnosticSyntax) {
+					syntax = diagnosticSyntax
+				}
+			}
+		}
+		offset := int(syntax.Offset)
+		if offset > len(data) {
+			offset = len(data)
+		}
+		if offset < 0 {
+			offset = 0
+		}
+		detail = fmt.Sprintf("invalid JSON at line %d", bytes.Count(data[:offset], []byte("\n"))+1)
+	} else if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		detail = fmt.Sprintf("invalid JSON at line %d", bytes.Count(data, []byte("\n"))+1)
+	} else if errors.Is(err, os.ErrPermission) {
+		detail = "permission denied"
+	} else if (strings.HasSuffix(path, ".json") || strings.HasSuffix(path, ".jsonc")) && !json.Valid(plain) {
+		detail = "invalid JSON"
+	} else if strings.HasSuffix(path, ".json") || strings.HasSuffix(path, ".jsonc") {
+		detail = "invalid config shape"
+	}
+	return &SyncFileError{Path: path, Detail: detail, Err: err}
+}
 
 // fileHarness is a harness whose native store is local files. applyFiles is
 // its Apply; the methods below are the only per-harness parts of it.
@@ -58,6 +159,12 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		return Result{}, fmt.Errorf("bundle payload changed without a version increase")
 	}
 	ledger := syncLedger{HarnessID: f.Kind(), Kind: f.Kind(), Bundle: r.BundleVersion, Digest: r.BundleDigest, NotAfter: r.NotAfter, Files: map[string]fileLedger{}, Skills: prior.Skills}
+	if f.Kind() == "opencode" {
+		ledger.ActiveConfig, _ = opencodeConfigPath(opts.Env)
+		for path, record := range prior.Files {
+			ledger.Files[path] = record
+		}
+	}
 	// inputs holds each file's bytes as they are on disk: the diff and the
 	// no-change check compare against them. stripped holds the same files
 	// with the previous sync's entries removed, which is what the render
@@ -65,6 +172,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	inputs := map[string][]byte{}
 	stripped := map[string][]byte{}
 	reapplied := 0
+	var removedOpenCode []string
 	for _, target := range targets {
 		if target.Remote() {
 			return Result{}, fmt.Errorf("%s: remote target %s needs its own Apply", f.Kind(), target.URL)
@@ -77,10 +185,30 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		inputs[path] = cfg
 		if previous, ok := prior.Files[path]; ok {
 			reapplied += countReapplied(f, path, cfg, previous, r)
+			if f.Kind() == "opencode" && previous.OpenCodeState != nil {
+				removedOpenCode = append(removedOpenCode, retiredOpenCodeAllows(cfg, previous.OpenCodeState.Written, r)...)
+				restored, restoreErr := restoreOpenCodeState(cfg, previous.OpenCodeState)
+				if restoreErr != nil {
+					return Result{}, syncFileError(path, cfg, restoreErr)
+				}
+				cfg = restored
+				stripped[path] = cfg
+				continue
+			}
+			if f.Kind() == "opencode" {
+				original := cfg
+				var removed map[string]string
+				cfg, removed, err = removeLegacyOpenCodeAllows(cfg, previous.AllowEntries)
+				if err != nil {
+					return Result{}, syncFileError(path, original, err)
+				}
+				removedOpenCode = append(removedOpenCode, retiredOpenCodeAllows(original, removed, r)...)
+				previous.AllowEntries = nil
+			}
 			if len(cfg) > 0 {
 				cfg, err = f.removeManaged(cfg, previous.AllowEntries, previous.DenyEntries)
 				if err != nil {
-					return Result{}, fmt.Errorf("remove previous managed entries from %s: %w", path, err)
+					return Result{}, syncFileError(path, inputs[path], err)
 				}
 			}
 		}
@@ -89,10 +217,25 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	outputs := map[string][]byte{}
 	allows := map[string][]string{}
 	denies := map[string][]string{}
+	states := map[string]*openCodeState{}
+	var changedOpenCode []string
 	for path, cfg := range stripped {
+		if f.Kind() == "opencode" && !isOpenCodePlugin(path) {
+			changedOpenCode = append(changedOpenCode, changedOpenCodeRules(inputs[path], r.Denies)...)
+		}
 		out, allowed, denied, err := f.renderFile(path, cfg, r)
 		if err != nil {
-			return Result{}, err
+			return Result{}, syncFileError(path, cfg, err)
+		}
+		if f.Kind() == "opencode" && !isOpenCodePlugin(path) {
+			states[path], err = makeOpenCodeState(cfg, out, r)
+			if err != nil {
+				return Result{}, err
+			}
+		}
+		if previous, ok := prior.Files[path]; ok && previous.OpenCodeState != nil && bytes.Equal(inputs[path], out) {
+			states[path] = previous.OpenCodeState
+			allowed, denied = previous.AllowEntries, previous.DenyEntries
 		}
 		outputs[path] = out
 		allows[path] = allowed
@@ -108,7 +251,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 				}
 				merged, err := f.mergeHook(base, content)
 				if err != nil {
-					return Result{}, err
+					return Result{}, syncFileError(path, inputs[path], err)
 				}
 				outputs[path] = merged
 			}
@@ -132,7 +275,7 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		cfg, managed := inputs[path], outputs[path]
 		if _, target := allows[path]; target {
 			digest := sha256.Sum256(managed)
-			ledger.Files[path] = fileLedger{Hash: hex.EncodeToString(digest[:]), Content: managed, AllowEntries: allows[path], DenyEntries: denies[path]}
+			ledger.Files[path] = fileLedger{Hash: hex.EncodeToString(digest[:]), Content: managed, AllowEntries: allows[path], DenyEntries: denies[path], OpenCodeState: states[path]}
 		}
 		if bytes.Equal(cfg, managed) {
 			continue
@@ -148,6 +291,9 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 		}
 	}
 	if !opts.DryRun {
+		if err := logRemovedAllows(opts.Env, f.Kind(), removedOpenCode, opts.Now); err != nil {
+			return Result{}, w.rollback(err)
+		}
 		if err := writeLedger(ledgerPath, ledger); err != nil {
 			return Result{}, w.rollback(err)
 		}
@@ -159,6 +305,22 @@ func applyFiles(f fileHarness, r Rendered, opts ApplyOpts) (Result, error) {
 	}
 	if err := pruneFileBackups(managedFiles, planned, opts.DryRun, opts.Out); err != nil {
 		return Result{}, fmt.Errorf("remove earlier Kei backups: %w", err)
+	}
+	sort.Strings(removedOpenCode)
+	for _, pattern := range removedOpenCode {
+		if opts.DryRun {
+			fmt.Fprintf(opts.Out, "OpenCode: would remove old allow rule %s; add it again yourself if you still want it (would record in %s)\n", pattern, RemovalLogPath(opts.Env))
+		} else {
+			fmt.Fprintf(opts.Out, "OpenCode: removed old allow rule %s; add it again yourself if you still want it (recorded in %s)\n", pattern, RemovalLogPath(opts.Env))
+		}
+	}
+	sort.Strings(changedOpenCode)
+	for _, pattern := range changedOpenCode {
+		if opts.DryRun {
+			fmt.Fprintf(opts.Out, "OpenCode: would change local rule %s to deny\n", pattern)
+		} else {
+			fmt.Fprintf(opts.Out, "OpenCode: changed local rule %s to deny\n", pattern)
+		}
 	}
 	var result Result
 	if reapplied > 0 {

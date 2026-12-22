@@ -24,6 +24,9 @@ type runtimeIdentity struct {
 	BindingStatus string `json:"binding_status"`
 }
 
+// usageSetup is the kei help entry for kei setup.
+var usageSetup = registerUsage(usageAreaLogin, 20, "kei setup [--config PATH] [--control-plane-url URL] [--runtime-token TOKEN]", "configure the CLI against a runtime")
+
 func runSetupCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client) int {
 	lc := newCommandFlags("", "setup", "Configure the Kei CLI", stdout, stderr)
 	configPath, err := defaultConfigPath()
@@ -95,7 +98,7 @@ func runSetupCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, c
 			fmt.Fprintf(stderr, "setup failed: could not verify runtime token: %v\n", err)
 			return 1
 		}
-		fmt.Fprintf(stdout, "Verified runtime installation %s for organization %s (%s).\n", identity.ID, identity.OrgID, identity.Platform)
+		safeFprintf(stdout, "Verified runtime installation %s for organization %s (%s).\n", identity.ID, identity.OrgID, identity.Platform)
 	}
 	if err := saveRuntimeConfig(*path, config); err != nil {
 		fmt.Fprintf(stderr, "setup failed: %v\n", err)
@@ -161,7 +164,11 @@ func verifyRuntimeToken(ctx context.Context, client *http.Client, controlPlaneUR
 		return nil, fmt.Errorf("runtime identity request returned HTTP %d", response.StatusCode)
 	}
 	var identity runtimeIdentity
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&identity); err != nil {
+	payload, err := readResponse(response.Body, 32<<10)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(payload, &identity); err != nil {
 		return nil, fmt.Errorf("decode runtime identity response: %w", err)
 	}
 	if identity.ID == "" || identity.OrgID == "" || identity.Platform == "" {

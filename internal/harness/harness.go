@@ -67,7 +67,26 @@ type Env struct {
 // OSEnv is the environment of the running process.
 func OSEnv() Env {
 	home, err := os.UserHomeDir()
-	return Env{Home: home, HomeErr: err, Getenv: os.Getenv, Getwd: os.Getwd}
+	memory := readFolders(home)
+	xdg, config := os.Getenv("XDG_CONFIG_HOME"), os.Getenv("OPENCODE_CONFIG")
+	if !filepath.IsAbs(xdg) {
+		xdg = ""
+	}
+	if !filepath.IsAbs(config) {
+		config = ""
+	}
+	if xdg == "" && config == "" {
+		xdg, config = memory.XDG, memory.Config
+	}
+	return Env{Home: home, HomeErr: err, Getenv: func(key string) string {
+		switch key {
+		case "XDG_CONFIG_HOME":
+			return xdg
+		case "OPENCODE_CONFIG":
+			return config
+		}
+		return os.Getenv(key)
+	}, Getwd: os.Getwd}
 }
 
 func (e Env) home() (string, error) { return e.Home, e.HomeErr }

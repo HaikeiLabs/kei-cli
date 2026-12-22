@@ -158,7 +158,11 @@ func fetchUpstreamSkillSHAs(ctx context.Context, client *http.Client) (map[strin
 		SHA  string `json:"sha"`
 		Type string `json:"type"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&entries); err != nil {
+	payload, err := readResponse(resp.Body, 1<<20)
+	if err != nil {
+		return nil, fmt.Errorf("list %s: %w", haikeiSkillsSource, err)
+	}
+	if err := json.Unmarshal(payload, &entries); err != nil {
 		return nil, fmt.Errorf("list %s: decode: %w", haikeiSkillsSource, err)
 	}
 	shas := map[string]string{}
@@ -259,7 +263,7 @@ func runSkillsStatus(stdout, stderr io.Writer, client *http.Client) int {
 			state = "out of date"
 			stale++
 		}
-		fmt.Fprintf(stdout, "%s\t%s\t%s\n", row.Name, shortSkillHash(row.Installed), state)
+		safeFprintf(stdout, "%s\t%s\t%s\n", row.Name, shortSkillHash(row.Installed), state)
 	}
 	fmt.Fprintf(stdout, "%d of %d Haikei skills are out of date.\n", stale, len(rows))
 	return 0

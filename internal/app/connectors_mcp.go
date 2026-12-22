@@ -92,7 +92,7 @@ func setSealedSecrets(session *connectorSession, id string, sealed []sealedField
 		if err != nil {
 			return fmt.Errorf("set secret %q: %w", s.field, err)
 		}
-		fmt.Fprintf(stdout, "Secret %q sealed and queued for delivery (generation %d).\n", s.field, status.Generation)
+		safeFprintf(stdout, "Secret %q sealed and queued for delivery (generation %d).\n", s.field, status.Generation)
 	}
 	return nil
 }
@@ -225,7 +225,7 @@ func runConnectorsCreateFromTemplate(f templateCreateFlags, name string, ws work
 	if err != nil {
 		return fail(err)
 	}
-	fmt.Fprintf(stdout, "Organization: %s\nWorkspace: %s\n", orgName, workspaceName)
+	safeFprintf(stdout, "Organization: %s\nWorkspace: %s\n", orgName, workspaceName)
 	confirmText := "Create connector " + name + "? This may grant the selected groups access."
 	if defaultAccess {
 		confirmText = defaultAccessConfirmText(name)
@@ -296,15 +296,15 @@ func runConnectorsCreateFromTemplate(f templateCreateFlags, name string, ws work
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "Created MCP connector %s (slug %s, template %s, %s).\nConnector instance ID: %s\nMCP URL: %s\n", created.DisplayName, created.Slug, template.ID, connectorState(created.Status), created.ID, created.MCPURL)
+	safeFprintf(stdout, "Created MCP connector %s (slug %s, template %s, %s).\nConnector instance ID: %s\nMCP URL: %s\n", created.DisplayName, created.Slug, template.ID, connectorState(created.Status), created.ID, created.MCPURL)
 	for _, policy := range policyNames {
-		fmt.Fprintf(stdout, "Allowed group %s to use %s (policy %s).\n", policy.GroupName, name, policy.Name)
+		safeFprintf(stdout, "Allowed group %s to use %s (policy %s).\n", policy.GroupName, name, policy.Name)
 	}
 	if noDefaultAccess {
 		fmt.Fprintln(stdout, "Warning: nobody can connect until access is granted.")
 	}
 	if created.ExpectedIssuer != "" {
-		fmt.Fprintf(stdout, "Issuer: %s\n", created.ExpectedIssuer)
+		safeFprintf(stdout, "Issuer: %s\n", created.ExpectedIssuer)
 	}
 	if len(sealed) > 0 {
 		fmt.Fprintln(stdout, "It uses a shared secret from the workspace's credential store and becomes connected when the runtime stores it. Its tools are usable once an admin approves its tool manifest.")
@@ -343,6 +343,10 @@ func suggestConnectorSlug(value string) string {
 	return value
 }
 
+// usageConnectorsTemplates is the kei help entry for kei connectors
+// templates.
+var usageConnectorsTemplates = registerUsage(usageAreaConnectors, 40, "kei connectors templates [--json]", "list connector template IDs, kinds and labels")
+
 func runConnectorsTemplates(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("connectors", "templates", "List connector templates", stdout, stderr)
 	jsonOutput := lc.fs.Bool("json", false, "output as JSON")
@@ -364,7 +368,7 @@ func runConnectorsTemplates(args []string, stdout, stderr io.Writer, client *htt
 		return 1
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	status, payload, err := doRequest(client, req, 4<<20)
+	status, payload, err := doRequest(client, req)
 	if err != nil {
 		fmt.Fprintf(stderr, "connectors templates: %v\n", withCLIUpgradeHint(client, err))
 		return 1
@@ -409,7 +413,7 @@ func runConnectorsTemplates(args []string, stdout, stderr io.Writer, client *htt
 		if label == "" {
 			label = template.DisplayName
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\n", template.ID, template.Kind, label)
+		safeFprintf(table, "%s\t%s\t%s\n", template.ID, template.Kind, label)
 	}
 	_ = table.Flush()
 	return 0

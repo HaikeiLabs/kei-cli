@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -415,6 +417,10 @@ func TestBotCredentialWorkspaceFromEnv(t *testing.T) {
 	installationID := "12345678-1234-1234-1234-123456789012"
 	workspaceID := "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/organizations/org-1/workspaces" {
+			_, _ = fmt.Fprintf(w, `[{"id":%q,"name":"env"}]`, workspaceID)
+			return
+		}
 		var body runtimeCredentialRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatalf("decode body: %v", err)
@@ -734,6 +740,10 @@ func TestBotAgentsAddUsesCLIOrganizationScopedEndpoint(t *testing.T) {
 	agentID := "22345678-1234-1234-1234-123456789012"
 	store := &memoryCredentialStore{token: testCLIToken}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			w.WriteHeader(http.StatusNotFound) // the workspace check reads first
+			return
+		}
 		wantPath := "/api/v1/organizations/org-1/runtime-installations/" + installationID + "/agents"
 		if r.URL.Path != wantPath || r.Method != http.MethodPost {
 			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
@@ -1105,7 +1115,7 @@ func botCredentialServer(t *testing.T, installationID, wantWorkspaceID string, w
 	return server
 }
 
-func TestBotCredentialWorkspaceFlagUUIDRejected(t *testing.T) {
+func TestBotCredentialWorkspaceFlagUUIDAccepted(t *testing.T) {
 	installationID := "12345678-1234-1234-1234-123456789012"
 	workspaceUUID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	server := botCredentialServer(t, installationID, workspaceUUID, []workspaceInfo{
@@ -1113,25 +1123,8 @@ func TestBotCredentialWorkspaceFlagUUIDRejected(t *testing.T) {
 	})
 	store := &memoryCredentialStore{server: server.URL, token: workspaceTestToken()}
 	var stdout, stderr bytes.Buffer
-	if code := runBotCredentialCommand([]string{"--installation", installationID, "--workspace", workspaceUUID}, &stdout, &stderr, server.Client(), store); code != 1 {
-		t.Fatalf("credential command exit = %d, want 1, stderr = %s", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "UUID") || !strings.Contains(stderr.String(), "name") {
-		t.Fatalf("stderr should hint to use the workspace name: %q", stderr.String())
-	}
-}
-
-func TestWorkspacesUseRejectsUUID(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	server, store := workspaceListServer(t, []workspaceInfo{
-		{ID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", Name: "prod"},
-	})
-	var stdout, stderr bytes.Buffer
-	if code := runWorkspaceCommand([]string{"use", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store); code != 1 {
-		t.Fatalf("use exit = %d, want 1, stderr = %s", code, stderr.String())
-	}
-	if !strings.Contains(stderr.String(), "UUID") || !strings.Contains(stderr.String(), "name") {
-		t.Fatalf("stderr should hint to use the workspace name: %q", stderr.String())
+	if code := runBotCredentialCommand([]string{"--installation", installationID, "--workspace", workspaceUUID}, &stdout, &stderr, server.Client(), store); code != 0 {
+		t.Fatalf("credential command exit = %d, want 0, stderr = %s", code, stderr.String())
 	}
 }
 
@@ -1150,6 +1143,18 @@ func TestBotCredentialWorkspaceFromEnvName(t *testing.T) {
 	}
 	if stdout.String() != "kh_live_test_token\n" {
 		t.Fatalf("credential output = %q", stdout.String())
+	}
+}
+
+func TestBotCredentialWorkspaceFromEnvID(t *testing.T) {
+	const id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	const installationID = "12345678-1234-1234-1234-123456789012"
+	server := botCredentialServer(t, installationID, id, []workspaceInfo{{ID: id, Name: "prod"}})
+	t.Setenv("KEI_WORKSPACE", "{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}")
+	store := &memoryCredentialStore{server: server.URL, token: workspaceTestToken()}
+	var stdout, stderr bytes.Buffer
+	if code := runBotCredentialCommand([]string{"--installation", installationID}, &stdout, &stderr, server.Client(), store); code != 0 {
+		t.Fatalf("credential command exit = %d, stderr = %s", code, stderr.String())
 	}
 }
 
@@ -1766,5 +1771,72 @@ func TestExchangeDeviceAuthorizationUnrecognizedBody(t *testing.T) {
 	}
 	if sErr.StatusCode != 400 {
 		t.Errorf("StatusCode = %d, want 400", sErr.StatusCode)
+	}
+}
+
+func TestBotInitNextStepOutput(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/workspaces") {
+			_, _ = w.Write([]byte(`[{"id":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee","name":"workspace"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"installation-123"}`))
+	}))
+	defer server.Close()
+	t.Setenv("KEI_WEB_URL", server.URL)
+	store := &memoryCredentialStore{server: server.URL, token: workspaceTestToken()}
+	want := "This installation has no agent yet. Next: kei bot credential --installation installation-123 --workspace workspace | <your secret manager>  (creates its default agent)"
+	for _, jsonMode := range []bool{false, true} {
+		t.Run(fmt.Sprintf("json=%v", jsonMode), func(t *testing.T) {
+			args := []string{"--platform", "discord", "--name", "bot", "--workspace", "workspace"}
+			if jsonMode {
+				args = append(args, "--json")
+			}
+			var out, errout bytes.Buffer
+			if code := runBotInitCommand(args, &out, &errout, server.Client(), store); code != 0 {
+				t.Fatalf("exit %d: %s", code, errout.String())
+			}
+			if jsonMode {
+				var got map[string]string
+				if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+					t.Fatal(err)
+				}
+				if got["installation_id"] != "installation-123" || got["next_step"] != want {
+					t.Errorf("output: %s", out.String())
+				}
+			} else if !strings.Contains(out.String(), "installation ID: installation-123") || !strings.Contains(out.String(), want) {
+				t.Errorf("output: %s", out.String())
+			}
+		})
+	}
+}
+
+func TestBotStatusIdentifiesInstallationAndAgent(t *testing.T) {
+	for _, agent := range []string{"", "agent-123"} {
+		t.Run("agent="+agent, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789012","agent_id":%q,"status":"pending","binding_status":"unverified"}`, agent)
+			}))
+			defer server.Close()
+			t.Setenv("KEI_WEB_URL", server.URL)
+			store := &memoryCredentialStore{server: server.URL, token: testCLIToken}
+			var out, errout bytes.Buffer
+			if code := runBotStatusCommand([]string{"--installation", "12345678-1234-1234-1234-123456789012"}, &out, &errout, server.Client(), store); code != 0 {
+				t.Fatalf("exit %d: %s", code, errout.String())
+			}
+			var got map[string]any
+			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got["installation_id"] != "12345678-1234-1234-1234-123456789012" {
+				t.Errorf("installation ID missing: %s", out.String())
+			}
+			if agent != "" && got["agent_id"] != agent {
+				t.Errorf("agent missing: %s", out.String())
+			}
+			if agent == "" && !strings.Contains(out.String(), "none yet; run kei bot credential") {
+				t.Errorf("guidance missing: %s", out.String())
+			}
+		})
 	}
 }

@@ -34,9 +34,10 @@ type catalogProviderSummary struct {
 
 // catalogProviderDetail is GET /api/v1/connector-providers/{provider}.
 type catalogProviderDetail struct {
-	ID           string                `json:"id"`
-	Capabilities []contract.Capability `json:"capabilities"`
-	SetupSchema  *setup.SetupSchema    `json:"setup_schema"`
+	ID                    string                `json:"id"`
+	Capabilities          []contract.Capability `json:"capabilities"`
+	OperationCapabilities []json.RawMessage     `json:"operation_capabilities"`
+	SetupSchema           *setup.SetupSchema    `json:"setup_schema"`
 }
 
 // connectorNamePattern mirrors the contract's identifier rule for a
@@ -323,7 +324,7 @@ func completeConnectorCreate(session *connectorSession, plan connectorCreatePlan
 		orgName = session.orgID
 	}
 	workspaceName := workspaceNameByID(context.Background(), session.client, session.baseURL, session.token, session.orgID, session.workspaceID)
-	fmt.Fprintf(stdout, "Organization: %s\nWorkspace: %s\n", orgName, workspaceName)
+	safeFprintf(stdout, "Organization: %s\nWorkspace: %s\n", orgName, workspaceName)
 	confirmText := "Create connector " + plan.name + "? This may grant the selected groups access."
 	if defaultAccess {
 		confirmText = defaultAccessConfirmText(plan.name)
@@ -393,22 +394,22 @@ func completeConnectorCreate(session *connectorSession, plan connectorCreatePlan
 		}
 		return 0
 	}
-	fmt.Fprintf(stdout, "Created connector %s (%s, %s).\nConnector instance ID: %s\n", created.Name, created.Provider, connectorState(created.Status), created.ID)
+	safeFprintf(stdout, "Created connector %s (%s, %s).\nConnector instance ID: %s\n", created.Name, created.Provider, connectorState(created.Status), created.ID)
 	for _, policy := range policyNames {
-		fmt.Fprintf(stdout, "Allowed group %s to use %s (policy %s).\n", policy.GroupName, plan.name, policy.Name)
+		safeFprintf(stdout, "Allowed group %s to use %s (policy %s).\n", policy.GroupName, plan.name, policy.Name)
 	}
 	if plan.access.noDefaultAccess {
 		fmt.Fprintln(stdout, "Warning: nobody can connect until access is granted.")
 	}
 	switch {
 	case request.CredentialSource == contract.CredentialSourceOAuth && plan.model == contract.AccountModelShared:
-		fmt.Fprintf(stdout, "Next, connect the shared account: kei connectors reconnect %s --workspace %s\n", created.ID, ws.value)
+		safeFprintf(stdout, "Next, connect the shared account: kei connectors reconnect %s --workspace %s\n", created.ID, ws.value)
 	case request.CredentialSource == contract.CredentialSourceOAuth:
-		fmt.Fprintf(stdout, "Next, connect your account: kei connectors connect %s --workspace %s\n", created.ID, ws.value)
+		safeFprintf(stdout, "Next, connect your account: kei connectors connect %s --workspace %s\n", created.ID, ws.value)
 	case secret != "":
-		fmt.Fprintf(stdout, "Secret %q sealed and queued for delivery (generation %d); the connector becomes connected when the runtime stores it.\n", secretField.Name, delivery.Generation)
+		safeFprintf(stdout, "Secret %q sealed and queued for delivery (generation %d); the connector becomes connected when the runtime stores it.\n", secretField.Name, delivery.Generation)
 	default:
-		fmt.Fprintf(stdout, "Once the secret is stored at its reference, activate the connector: kei connectors reconnect %s --workspace %s --keep-secret\n", created.ID, ws.value)
+		safeFprintf(stdout, "Once the secret is stored at its reference, activate the connector: kei connectors reconnect %s --workspace %s --keep-secret\n", created.ID, ws.value)
 	}
 	return 0
 }

@@ -115,6 +115,31 @@ func TestPolicyCreate(t *testing.T) {
 	}
 }
 
+// HAI-1442: --yes is a valid flag on kei policy create (it skips any
+// confirmation; the create still happens). It used to fail with "flag
+// provided but not defined: -yes" and create nothing.
+func TestPolicyCreateAcceptsYes(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"id":"` + testPolicyID + `","org_id":"org-1","workspace_id":"` + testWorkspaceID + `","name":"shell:git / group:Engineering","principal":{"kind":"group","value":"Engineering"},"target":{"kind":"shell","value":"git"},"action":"permit","enabled":true}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "create", "--yes", "--workspace", "Main",
+		"--group", "Engineering", "--allow", "shell:git")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	req := fake.only(t)
+	if req.Method != http.MethodPost || req.Path != typedPoliciesPath() {
+		t.Fatalf("request = %s %s?%s, want POST %s (--yes must not abort the create)", req.Method, req.Path, req.Query, typedPoliciesPath())
+	}
+	assertNoLegacyPolicyFields(t, req.Body, "policy create --yes")
+	if req.Body["action"] != "permit" {
+		t.Errorf("action = %v, want permit", req.Body["action"])
+	}
+	if !strings.Contains(stdout, testPolicyID) {
+		t.Errorf("create output missing policy id:\n%s", stdout)
+	}
+}
+
 func TestPolicyCreateDeny(t *testing.T) {
 	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
 		w.WriteHeader(http.StatusCreated)
@@ -240,6 +265,52 @@ func TestPolicyTest(t *testing.T) {
 	}
 	if !strings.Contains(stdout, testPolicyID) {
 		t.Errorf("stdout missing decided_by:\n%s", stdout)
+	}
+}
+
+// HAI-1442: flags after the positional target must still parse. Go's flag
+// package stops parsing at the first positional argument, so `kei policy test
+// shell:git --as user:alice` used to drop --as and --workspace and fail with
+// "policy test requires --as".
+func TestPolicyTestFlagsAfterTarget(t *testing.T) {
+	fake, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"permit","decided_by":"` + testPolicyID + `"}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "shell:git", "--workspace", "Main", "--as", "user:alice")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	testReq := fake.only(t)
+	if testReq.Path != "/api/v1/organizations/org-1/workspaces/"+testWorkspaceID+"/policies:test" {
+		t.Fatalf("path = %s, want the Main workspace policies:test endpoint (--workspace after the target was dropped)", testReq.Path)
+	}
+	if testReq.Body["as"] != "user:alice" {
+		t.Errorf("body as = %q, want user:alice (--as after the target was dropped)", testReq.Body["as"])
+	}
+	if testReq.Body["target"] != "shell:git" {
+		t.Errorf("body target = %q, want shell:git", testReq.Body["target"])
+	}
+	if !strings.Contains(stdout, "permit") {
+		t.Errorf("stdout missing decision 'permit':\n%s", stdout)
+	}
+}
+
+// HAI-1442: a 400 "not enabled in this organization and workspace" for
+// --as sp:<id> gets the fix as a hint: bind the service principal first.
+func TestPolicyTestServicePrincipalBindHint(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":400,"status":"FAILED_PRECONDITION","message":"policy testing is not enabled in this organization and workspace"}}`))
+	})
+	code, _, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main", "--as", "sp:11111111-1111-1111-1111-111111111111", "shell:git")
+	if code != 1 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stderr, "not enabled in this organization and workspace") {
+		t.Errorf("stderr missing the API error:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "bind the service principal first") || !strings.Contains(stderr, "kei service-principals bind") {
+		t.Errorf("stderr missing the service-principal bind hint:\n%s", stderr)
 	}
 }
 
@@ -569,7 +640,7 @@ func TestPolicyCommandDispatch(t *testing.T) {
 func TestPolicyUsageListedInHelp(t *testing.T) {
 	var stdout bytes.Buffer
 	PrintUsage(&stdout)
-	if !strings.Contains(stdout.String(), "kei policy list|get|create|delete|test|migration-report") {
+	if !strings.Contains(stdout.String(), "kei policy list|get|create|update|delete|test|explain|file|migration-report") {
 		t.Fatalf("usage missing policy migration-report:\n%s", stdout.String())
 	}
 }
@@ -634,5 +705,73 @@ func TestPoliciesImportPartialFailure(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "failed") {
 		t.Fatalf("stderr should mention failure: %q", stderr)
+	}
+}
+
+// A joined shell line comes back with one result per stage; the text output
+// lists every stage and names the one that decided the deny.
+func TestPolicyTestShellStages(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"pol-deny","reason_code":"policy_deny",` +
+			`"failing_stage":2,"stages":[` +
+			`{"index":1,"command":"git status","decision":"permit","decided_by":"pol-permit"},` +
+			`{"index":2,"command":"git push --force","decision":"deny","decided_by":"pol-deny","reason_code":"policy_deny"}]}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "autogroup:member", "shell:git status && git push --force")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{
+		"Decision: deny",
+		"Failing stage: 2",
+		"1  permit    git status  (pol-permit)",
+		"2  deny      git push --force  (pol-deny)",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// A line the runtime's shell parser refuses names the construct.
+func TestPolicyTestShellSyntaxCode(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"","reason_code":"unsupported_shell_syntax",` +
+			`"syntax_code":"unsupported_glob","hint":"Kei cannot safely expand globs."}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main",
+		"--as", "autogroup:member", "shell:ls *.go")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "Shell syntax: unsupported_glob") {
+		t.Errorf("stdout missing the syntax code:\n%s", stdout)
+	}
+}
+
+// --json keeps the per-stage fields instead of dropping them.
+func TestPolicyTestJSONKeepsStages(t *testing.T) {
+	_, server, store := newFakeConsole(t, func(w http.ResponseWriter, r consoleRequest) {
+		_, _ = w.Write([]byte(`{"decision":"deny","decided_by":"pol-deny","failing_stage":2,"syntax_code":"",` +
+			`"stages":[{"index":1,"command":"git status","decision":"permit"},{"index":2,"command":"git push --force","decision":"deny"}]}`))
+	})
+	code, stdout, stderr := runPolicy(t, server, store, "", "test", "--workspace", "Main", "--json",
+		"--as", "autogroup:member", "shell:git status && git push --force")
+	if code != 0 {
+		t.Fatalf("exit = %d stderr=%s", code, stderr)
+	}
+	var out struct {
+		FailingStage int `json:"failing_stage"`
+		Stages       []struct {
+			Index   int    `json:"index"`
+			Command string `json:"command"`
+		} `json:"stages"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("decode --json output: %v\n%s", err, stdout)
+	}
+	if out.FailingStage != 2 || len(out.Stages) != 2 || out.Stages[1].Command != "git push --force" {
+		t.Errorf("--json = %+v, want failing_stage 2 and both stages", out)
 	}
 }

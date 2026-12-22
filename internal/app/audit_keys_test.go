@@ -29,7 +29,7 @@ func runAuditKeysCreateTest(t *testing.T, handler http.HandlerFunc, extraArgs ..
 			t.Error("authorization header missing")
 		}
 		// Intercept the list endpoint (rotation check) — return no active keys by default.
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/auditEncryptionKeys") {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/audit-encryption-keys") {
 			json.NewEncoder(w).Encode(auditKeyListResponse{Keys: []auditEncryptionKey{}})
 			return
 		}
@@ -488,7 +488,7 @@ func runAuditKeysCreateRotationTest(t *testing.T, handler http.HandlerFunc, stdi
 			t.Error("authorization header missing")
 		}
 		// Return an active key so the rotation prompt is triggered.
-		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/auditEncryptionKeys") {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/audit-encryption-keys") {
 			json.NewEncoder(w).Encode(auditKeyListResponse{
 				Keys: []auditEncryptionKey{
 					{KeyID: "existing-key", PublicKey: "age1existing", State: "active", Kind: "customer"},

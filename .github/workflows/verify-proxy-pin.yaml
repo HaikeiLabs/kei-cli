@@ -12,7 +12,7 @@ jobs:
   verify-pin:
     runs-on: kei-docker-ci
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Read and validate KEI_PROXY_VERSION pin
         id: pin

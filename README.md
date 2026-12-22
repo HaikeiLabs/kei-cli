@@ -100,6 +100,13 @@ the latest release (and the kei-proxy that release bundles), and the
 stale-process checks end with `run kei upgrade (it restarts installed services)
 or restart the process`.
 
+`kei upgrade` never updates the Pi extension (kei-lime-pi). When Pi has it
+installed at user scope, `kei doctor` reads its version from Pi's package
+directory and warns when it is older than 0.1.5, the first version whose tool
+calls the console counts, with the fix
+`pi update git:github.com/HaikeiLabs/kei-lime-pi`. Restart open Pi sessions
+afterwards. Without Pi, or without the extension, the check prints nothing.
+
 #### Runtime update inspection and notice
 
 `kei runtime update inspect` reads the authenticated runtime's desired proxy
@@ -301,6 +308,7 @@ remains the API response:
 ```sh
 kei bot status
 kei bot status --installation INSTALLATION_ID
+kei bot logs INSTALLATION_ID
 kei bot update --installation INSTALLATION_ID --name "Renamed runtime"
 kei bot update INSTALLATION_ID --ephemeral
 kei bot update INSTALLATION_ID --ephemeral=false
@@ -311,6 +319,19 @@ kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
 kei bot agents remove --installation INSTALLATION_ID --agent AGENT_ID
 ```
 
+To run a bot as an agent you create, keep this order:
+
+```sh
+kei agents create --name AGENT_NAME --workspace WORKSPACE
+kei bot agents add --installation INSTALLATION_ID --agent AGENT_ID --default
+kei bot credential --installation INSTALLATION_ID --workspace WORKSPACE
+```
+
+For a new bot, use `kei bot init --agent AGENT_ID` in place of the second
+command. Without an agent, `kei bot credential` creates one for the bot. The
+agent must be in the same workspace as the bot: `kei bot agents add` names both
+workspaces when they differ, and changes nothing.
+
 Mark a runtime that runs only during jobs, such as a CI runner, with
 `--ephemeral`. It heartbeats only while a job runs, so the console shows its
 last run instead of a stale heartbeat. `kei bot list` and `kei bot status` show
@@ -318,6 +339,13 @@ the flag. Only org owners and admins can change it.
 
 `kei bot status` takes the bot's NAME, as `kei bot list` shows it, or
 `--installation`. Without either it shows the bot this machine is set up with.
+
+`kei bot logs` shows what Kei recorded for a bot, newest first: runtime starts
+and stops, connection changes, and allow and deny decisions. It takes a name or
+an ID, and without one it uses the bot this machine is set up with. Narrow it
+with `--class lifecycle,connectivity,decision`, `--from` and `--to`; `--limit`
+sets how many entries to show (default 50). Only people with access to the
+bot's workspace can read them. For the machine itself, use `kei doctor`.
 
 ### Let a bot use your own connected accounts
 
@@ -369,12 +397,48 @@ kei workspaces list
 kei workspaces list --json
 ```
 
+Show one workspace, rename it, or set the current workspace by name or ID.
+`kei workspaces use` still saves the workspace's name, so `--workspace`-less
+commands keep resolving it:
+
+```sh
+kei workspaces get e2e --json
+kei workspaces use e2e
+kei workspaces use 55555555-5555-5555-5555-555555555555
+```
+
 Create a workspace (organization admins). The server records you as its
 creator and grants you initial membership:
 
 ```sh
 kei workspaces create --name e2e --yes
 ```
+
+List a workspace's members, or add one. WORKSPACE is a name or an ID, and
+USER is a user ID or an email (resolved through the users list). Adding a
+member requires the workspace's organization seat capacity and an
+organization admin. The member list is read before writing: a user who is
+already a member is left as-is unless `--role` is passed, and then the
+confirmation names the role change (from X to Y):
+
+```sh
+kei workspaces members list e2e --json
+kei workspaces members add e2e ada@example.com
+kei workspaces members add e2e 55555555-5555-5555-5555-555555555555 --role admin --yes
+```
+
+Rename a workspace. WORKSPACE is a name or an ID; the catalog route only
+updates the name, and a saved current-workspace entry naming the old name is
+refreshed:
+
+```sh
+kei workspaces update e2e --name e2e-renamed
+```
+
+The catalog has no route to remove a workspace member, so there is no
+`kei workspaces members remove`. There is no `kei workspaces delete` either:
+the server leaves agents, groups and policies behind when a workspace is
+deleted, so the command waits for that to be fixed.
 
 Create a group in one workspace. `--workspace` is required, so a group never
 lands in the default workspace by omission:
@@ -387,6 +451,10 @@ List a workspace's groups, for example to find a group's ID by name:
 
 ```sh
 kei groups list --workspace e2e --json
+kei groups update e2e-analysts --description "Analytics team" --workspace e2e --json
+kei groups children list e2e-analysts --workspace e2e --json
+kei groups children add e2e-analysts child-group --workspace e2e --yes
+kei groups children remove e2e-analysts child-group --workspace e2e --yes
 ```
 
 Organization owners and admins can manage service principals. The organization
@@ -424,6 +492,31 @@ Use `--service-principals` to list the other member type; that mode requires
 A binding only authorizes that installation/agent pair to select the principal;
 ordinary group policy grants still control access.
 
+Create and list agents. Creating an agent also creates its own principal, so
+adding the agent to a group gives it agent permissions from that group: Kei
+checks the agent's groups whenever it acts with agent permissions. `--agent`
+takes an agent name or ID:
+
+```sh
+kei agents create --name pedro --description "Sales and support intake" --workspace Main --yes
+kei agents list --workspace Main [--json]
+kei groups members add bug-reporters --agent pedro --workspace Main --yes
+kei groups members remove bug-reporters --agent pedro --workspace Main --yes
+```
+
+Show an agent (by ID or name) with its workspace, status, connection and model profile; `--json` stdout is the API response. Without `--workspace`, get finds the agent anywhere in the organization; with `--workspace` (name or ID), a flag naming another workspace is refused:
+
+```sh
+kei agents get pedro --workspace Main [--json]
+```
+
+Update an agent's name or description. The PUT replaces the whole object, so the command reads the agent first and sends every writeable field — description, connection and model profile included — back unchanged; only the flags you pass change, and an explicit `--description ""` clears the description. With `--workspace` (name or ID), the flag must name the workspace the agent is in: a mismatch is refused before anything is written, so an explicit `--workspace` never touches an agent in another workspace. Without `--workspace`, update finds the agent anywhere in the organization, like get. `--json` stdout remains the API response:
+
+```sh
+kei agents update pedro --name "Sales intake" --workspace Main
+kei agents update pedro --description "Handles billing questions" --workspace Main
+```
+
 Move an agent (by ID or name) and its workspace-bound resources with an explicit plan. Dry runs never write; normal moves preview, refuse unresolved blockers, and require confirmation unless `--yes` is supplied:
 
 ```sh
@@ -457,12 +550,12 @@ CLI offers the providers Kei has built connectors for: `gmail`,
 # OAuth: pick the account model (per_user is the default).
 kei connectors create --workspace Main --provider gmail --name team-mail
 kei connectors create --workspace Main --provider google_drive --name shared-drive --account-model shared
-kei connectors reconnect CONNECTOR_ID --workspace Main   # opens the consent page for a shared account
+kei connectors reconnect CONNECTOR --workspace Main   # opens the consent page for a shared account
 
 # Shared secret: non-secret fields with --set; the secret is read without echo.
 kei connectors create --workspace Main --provider tito --name events --set account_slug=acme
 <secret-manager read> | kei connectors create --workspace Main --provider tito --name events --set account_slug=acme
-kei connectors reconnect CONNECTOR_ID --workspace Main   # replaces the secret (a new generation)
+kei connectors reconnect CONNECTOR --workspace Main   # replaces the secret (a new generation)
 
 # Skills repository (skills_repo): the workspace's agent skill source on GitHub.
 # ref defaults to main and subdirectory to skills/ ("/" is the repository root).
@@ -496,11 +589,11 @@ kei connectors create --workspace Main --provider mssql --name finance-db --secr
 # :setSecret. The value is never a flag. Use --secret-file for a multi-line
 # value such as Snowflake's key_pair JSON. --keep-secret reactivates without
 # replacing the secret.
-kei connectors reconnect CONNECTOR_ID --workspace Main                         # no-echo prompt
-<secret-manager read> | kei connectors reconnect CONNECTOR_ID --workspace Main  # stdin
-kei connectors reconnect CONNECTOR_ID --workspace Main --secret-file ./snowflake-key-pair.json
+kei connectors reconnect CONNECTOR --workspace Main                         # no-echo prompt
+<secret-manager read> | kei connectors reconnect CONNECTOR --workspace Main  # stdin
+kei connectors reconnect CONNECTOR --workspace Main --secret-file ./snowflake-key-pair.json
 # Secret delivery status, the same as the console's "Secret delivery":
-kei connectors get CONNECTOR_ID --workspace Main
+kei connectors get CONNECTOR --workspace Main
 #   Secret:      dsn set (generation 3, delivered 2026-11-11T15:00:00Z)
 #   Secret:      dsn pending delivery (generation 2)
 #   Secret:      dsn not set
@@ -526,13 +619,36 @@ kei connectors list --workspace Main --manifests   # adds each MCP connector's t
 # An MCP connector's tools come only from its approved tool manifest. The
 # runtime submits each manifest it observes as a candidate; review it here.
 # "tools" is an alias for "manifests".
-kei connectors manifests list CONNECTOR_ID --workspace Main
-kei connectors manifests show CONNECTOR_ID --workspace Main               # newest candidate, with its changes against the approved manifest
-kei connectors manifests show CONNECTOR_ID MANIFEST_ID --workspace Main
-kei connectors manifests approve CONNECTOR_ID MANIFEST_ID --workspace Main   # org admins; shows the changes, then asks (or --yes)
-kei connectors get CONNECTOR_ID --workspace Main   # http_api: base URL, methods, paths, auth header, secret ref; mcp: slug, MCP URL, issuer
-kei connectors delete CONNECTOR_ID --workspace Main --yes   # revokes the connector
+kei connectors manifests list CONNECTOR --workspace Main
+kei connectors manifests show CONNECTOR --workspace Main               # newest candidate, with its changes against the approved manifest
+kei connectors manifests show CONNECTOR MANIFEST_ID --workspace Main
+kei connectors manifests approve CONNECTOR MANIFEST_ID --workspace Main   # org admins; shows the changes, then asks (or --yes)
+kei connectors get CONNECTOR --workspace Main   # http_api: base URL, methods, paths, auth header, secret ref; mcp: slug, MCP URL, issuer
+kei connectors update CONNECTOR --workspace Main --add-capabilities github.git.refs.get,github.git.blobs.create --yes
+kei connectors update CONNECTOR --workspace Main --remove-capabilities github.git.refs.create --yes
+kei connectors update CONNECTOR --workspace Main --capabilities github.git.refs.get,github.git.refs.create --yes # replace the full declared set
+kei connectors disable CONNECTOR --workspace Main --yes  # suspends it; every call through it is denied (org admins)
+kei connectors enable CONNECTOR --workspace Main         # sets it active again (org admins)
+kei connectors delete CONNECTOR --workspace Main --yes   # revokes the connector
 ```
+
+Every command that takes a `CONNECTOR` accepts its ID or its name (name,
+display name or slug) within `--workspace`. When several connectors share
+the name, the command stops and lists their IDs; pass one of them instead.
+
+`connectors enable` and `connectors disable` change only the connector's
+status through `PATCH /api/v1/data-connectors/{id}?update_mask=status`
+(`active` or `suspended`). The catalog allows this for organization owners
+and admins only. `disable` asks first unless `--yes` is given.
+
+`connectors update` changes only the connector's declared capabilities through
+`PATCH /api/v1/data-connectors/{id}?update_mask=capabilities`. Use
+`--add-capabilities` / `--remove-capabilities` for a delta that preserves
+existing declarations, or `--capabilities` to replace the full set. New names
+must be present in the Catalog's `operation_capabilities` metadata. The command
+requires `--yes`; it does not change policies, bindings, OAuth connections, or
+credentials. A declaration makes an operation available to authorization—it
+does not grant permission to use it.
 
 Missing fields are prompted for, with the schema's labels and defaults. A
 secret field is never accepted as a flag: it is read from the terminal without
@@ -588,6 +704,10 @@ kei policy test --workspace Main --as user:USER_ID --connector linear --capabili
   --resource-id issue-123 'tool:create_issue'
 kei policy test --workspace Main --as user:USER_ID \
   --tool-args '{"title":"Fix login"}' 'tool:linear_create_issue'
+kei policy update deny-env --deny 'path:*.env' --workspace Main   # ID or name
+kei policy update allow-git --enabled false --workspace Main
+kei policy explain --as group:Engineering 'path:*.env' --workspace Main
+kei policy file --workspace Main --out policy.hujson     # read-only HuJSON export
 kei policy delete deny-env --workspace Main --yes        # ID or name
 kei policy migration-report --workspace Main               # read-only dry run (ADR-038)
 
@@ -612,8 +732,17 @@ no connector or several, the grant is created and a warning says "This tool
 will not receive connector credentials". `--no-connector` skips the lookup.
 Denies and non-tool targets are unchanged.
 
+`kei policy update POLICY` sends only what you change, in the update mask:
+`--allow TARGET` or `--deny TARGET` replaces the target and effect, and
+`--enabled true|false` turns the rule on or off. `kei policy explain` prints
+the decision, the deciding rule and the rules it outranked for one principal
+and target; use `kei policy test` when the call needs agent, connector or
+tool-argument context. `kei policy file` prints the workspace's policies as one
+HuJSON file (org owner or admin), to stdout or to `--out FILE`.
+
 `kei policies` remains a deprecated alias for `kei policy` and still carries
-`update` and `import`.
+`update` (with its older `--name`/`--src-pattern`/`--dst-pattern`/`--effect`
+flags) and `import`.
 
 A policy with no agent applies to every agent in its workspace. With
 `--agent-id`, it applies only to that agent, which must be a ready agent in the
@@ -632,6 +761,69 @@ kei access grant list --workspace Main
 kei access grant get GRANT_ID --workspace Main
 kei access grant revoke GRANT_ID --workspace Main --yes
 ```
+
+Decide the requests people file for such access. Approving one creates the
+access grant. Both decisions name who gets access to what, in which workspace
+and until when, and ask first; pass `--yes` in scripts. Text that people wrote
+is shown in quotes, and a long reason is shortened (`get` shows all of it). `--ttl` ends the access
+earlier than requested, never later. Listing and deciding need an organization
+admin.
+
+```sh
+kei access request list --workspace Main
+kei access request get REQUEST_ID --workspace Main
+kei access request approve REQUEST_ID --workspace Main --ttl 2h
+kei access request deny REQUEST_ID --workspace Main --reason 'use the staging connector'
+```
+
+## Manage invitations
+
+List the organization's invitations. Every row shows the invitation ID, the
+invitee email, the role, the workspace the invitation pins, the status
+(pending, accepted or expired) and when it was created and expires. The
+invitation token — the secret that lets the invitee join the org — is never
+printed, in human or `--json` output:
+
+```sh
+kei invitations list [--json]
+```
+
+Revoke a pending invitation by invitee email (case-insensitive) or by
+invitation ID. The command finds the pending invitation in the list, asks for
+confirmation unless `--yes` is supplied, and then revokes it; if two pending
+invitations share the email, the command lists them by ID and refuses until
+you pass one ID. No token is ever printed, including in errors:
+
+```sh
+kei invitations revoke USER@example.com [--yes] [--json]
+kei invitations revoke INVITATION_ID --yes
+```
+
+Creating invitations is not a CLI command; send them from the console.
+
+## Show and change organization settings
+
+`kei org get` shows your organization and its runtime update policy, and
+`kei org update` changes the policy. `--desired-runtime-release` is the oldest
+kei-proxy version that counts as up to date (`none` for no minimum). With
+`--runtime-update-mode report`, admins see which runtimes are older; `notify`
+also shows a notice to people on those runtimes. Neither installs anything. To
+rename the organization, use the console.
+
+`kei org settings` shows or changes audit escrow. With escrow on, Kei may add a
+key that Kei holds to new audit records, so that Kei can decrypt the tool-call
+arguments in them. It is off by default, and turning it on needs at least one
+active key of your own (`kei audit keys create`).
+
+```sh
+kei org get
+kei org update --desired-runtime-release 0.22.0 --runtime-update-mode notify
+kei org settings get
+kei org settings update --audit-escrow off
+```
+
+Both updates say what changes and for whom, and ask first; pass `--yes` in
+scripts. They need an organization owner or admin.
 
 ## Sync your Entra directory
 
@@ -672,6 +864,30 @@ assigned in Entra. `set`, `enable`, and `disable` ask for confirmation; pass
 `--yes` in scripts. `get --json` and `report --json` print the API response.
 `get` exits 1 with "No directory sync configured." until the first `set`.
 
+## Configure first-party diagnostics eligibility
+
+An organization admin can control which agents and runtime installations are
+eligible for Kei-hosted, content-free first-party diagnostics. These commands
+use your `kei login` organization and the diagnostics settings APIs; the server
+continues to enforce organization-admin authorization.
+
+```sh
+kei diagnostics organization get
+kei diagnostics organization set --mode opt_in
+kei diagnostics agent --workspace Main --agent AGENT_ID --opt-in=true
+kei diagnostics installation --installation INSTALLATION_ID --opt-in=true
+```
+
+The organization mode is `enabled` or `opt_in` (the default). In `enabled`
+mode, all configured agents and installations are eligible; in `opt_in` mode,
+explicit agent and installation opt-ins are additive, and an agent opt-in
+covers its installations. Set `--opt-in=false` to remove that explicit grant.
+Writes ask for confirmation; use `--yes` for scripts. Each command accepts
+`--json` to print the API response. The local
+`KEI_DIAGNOSTICS_FIRST_PARTY_DISABLED=true` opt-out always wins, including when
+the organization mode is `enabled`. These settings do not configure a
+customer-owned OTLP destination.
+
 ## Manage model profiles and the credential store
 
 Model profiles and the credential store are organization resources in the
@@ -703,6 +919,14 @@ of the names Kei generates: Kei appends `-<id>` to it for each secret, so
 and hyphens, starting with a letter. A secret already in the vault under any
 other name is not found.
 
+With `--workspace`, `put` writes the workspace's own store and
+`kei credential-store delete --workspace W` removes it, after which the
+workspace uses the organization's store again. Both say what changes and ask
+first; pass `--yes` in scripts. Secrets are never moved or deleted: those
+stored under the old store stay in its backend. Both refuse the default
+workspace, because its store is the organization's store. A store that still
+holds credentials can't be deleted or pointed at another backend.
+
 An older Kei API without this change (HAI-954) returns 404 or 400 for
 PATCH-create, and one without the route returns 405. `put` then says the
 catalog needs the HAI-954 update.
@@ -733,6 +957,9 @@ kei credential-store get
 # A workspace's own store (an override of the organization's): get --workspace
 # reads it; with no override the workspace uses the organization's store.
 kei credential-store get --workspace e2e
+kei credential-store put --workspace e2e --secret-backend aws-secrets-manager \
+  --backend-config '{"region":"us-east-1","account_id":"123456789012"}' --secret-name-prefix e2e-chat
+kei credential-store delete --workspace e2e
 
 # A keyless profile does not require a credential store or runtime.
 kei model-profiles create --workspace Main --display-name local --endpoint https://llm.internal/v1 \
@@ -827,6 +1054,34 @@ sync.` and exits 0; otherwise it names the failed rule and exits 1, without
 printing the URL. `--endpoint` makes no network request and needs no login;
 `test PROFILE` reads the stored profile and checks its endpoint. To see whether
 runtimes can actually reach the provider, use `readiness`.
+
+## Search and export audit records
+
+`kei audit query` searches one workspace's tool-call audit records, the same
+search as the console's Audit page (`GET /api/v1/audit:query`). The workspace
+is a name or an ID; without `--workspace` it is `KEI_WORKSPACE`, the workspace
+saved with `kei workspaces use`, or the organization's default workspace.
+`--agent` takes an agent name or ID, and `--user` a user ID or email.
+
+```sh
+kei audit query --workspace prod --decision deny --from 2026-12-01T00:00:00Z
+kei audit query --workspace prod --agent support-bot --limit 100 --json
+kei audit query --workspace prod --limit 50 --offset 50   # the next page
+```
+
+`kei audit export` exports a workspace's records as NDJSON (`--format json`,
+the default) or CSV. The export runs on the server as a long-running operation
+(AIP-151): without `--wait` the command prints the operation name and returns;
+with `--wait` it polls the operation for up to 10 minutes and prints the
+download URL, which expires; with `--wait --out FILE` it saves the file
+(mode 0600) instead. Exporting needs an organization owner or admin.
+
+```sh
+kei audit export --workspace prod --format csv --from 2026-12-01T00:00:00Z --wait --out audit.csv
+```
+
+To read one record's encrypted tool arguments, pass its span ID to
+`kei audit decrypt --record` (see `kei audit keys`).
 
 ## Rotating a runtime credential into AWS Secrets Manager
 
@@ -1022,10 +1277,13 @@ the `KEI_PROXY_VERSION` file at the repo root. During the release,
 `s3://kei-cli-releases/kei-proxy/<version>/kei-proxy_<version>_<OS>_<ARCH>.tar.gz`
 using the runner's IRSA identity. `<OS>` is `macOS` or `Linux`, `<ARCH>` is
 `x86_64` or `arm64`, and `<version>` has no leading `v`, even when the pin
-does. The Release job fails early if that proxy release does not exist, and
-again if the fetched binary's `--version` does not match the pin. A CI
-workflow (`verify-proxy-pin.yaml`) checks the same on every PR so the pin
-cannot drift unnoticed.
+does. Each archive is checked against its SHA-256 in
+`kei-proxy_<version>_checksums.txt` from the same directory before it is
+extracted; a missing file, a missing line or a mismatch fails the fetch. The
+Release job fails early if that proxy release does not exist, and again if
+the fetched binary's `--version` does not match the pin. A CI workflow
+(`verify-proxy-pin.yaml`) checks the same on every PR so the pin cannot drift
+unnoticed.
 
 **To bump the pin** when a new kei-proxy is released, edit the
 `KEI_PROXY_VERSION` file at the repo root and change the version string

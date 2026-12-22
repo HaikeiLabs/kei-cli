@@ -13,6 +13,7 @@ import (
 
 type runtimeInstallationStatus struct {
 	ID              string         `json:"id"`
+	AgentID         string         `json:"agent_id"`
 	Platform        string         `json:"platform,omitempty"`
 	DisplayName     string         `json:"display_name,omitempty"`
 	Ephemeral       bool           `json:"ephemeral"`
@@ -46,6 +47,9 @@ type policyBundleHealth struct {
 
 // runBotStatusCommand prints installation state and safe deployment metadata.
 // The runtime credential is never returned by the status endpoint.
+// usageBotStatus is the kei help entry for kei bot status.
+var usageBotStatus = registerUsage(usageAreaRuntimes, 120, "kei bot status [NAME|--installation ID]", "show a runtime installation's status")
+
 func runBotStatusCommand(args []string, stdout, stderr io.Writer, client *http.Client, store credentialStore) int {
 	lc := newCommandFlags("bot", "status", "Show bot status: NAME, or the bot this machine is set up with", stdout, stderr).WithArgs("[NAME]")
 	sel, code, ok := parseBotSelector(lc, args)
@@ -65,7 +69,15 @@ func runBotStatusCommand(args []string, stdout, stderr io.Writer, client *http.C
 		fmt.Fprintf(stderr, "bot status: %v\n", err)
 		return 1
 	}
-	if err := json.NewEncoder(stdout).Encode(status); err != nil {
+	output := struct {
+		*runtimeInstallationStatus
+		InstallationID string `json:"installation_id"`
+		AgentNextStep  string `json:"agent_next_step,omitempty"`
+	}{runtimeInstallationStatus: status, InstallationID: status.ID}
+	if status.AgentID == "" {
+		output.AgentNextStep = "none yet; run kei bot credential"
+	}
+	if err := json.NewEncoder(stdout).Encode(output); err != nil {
 		fmt.Fprintf(stderr, "bot status: write response: %v\n", err)
 		return 1
 	}
@@ -78,7 +90,7 @@ func getRuntimeInstallationStatus(ctx context.Context, client *http.Client, base
 		return nil, fmt.Errorf("build runtime status request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+cliToken)
-	statusCode, body, err := doRequest(client, req, 32<<10) // TODO(HAI-362): explicit oversize error, AIP pagination, request_id on creates
+	statusCode, body, err := doRequest(client, req) // TODO(HAI-362): AIP pagination, request_id on creates
 	if err != nil {
 		return nil, fmt.Errorf("get runtime status: %w", err)
 	}
