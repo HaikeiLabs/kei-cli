@@ -217,6 +217,8 @@ func dispatch(version, command string, args []string, stdout, stderr io.Writer, 
 		return runSkillsCommand(args, stdout, stderr, newClient(30*time.Second))
 	case "audit":
 		return runAuditCommand(args, stdout, stderr, stdin, newClient(15*time.Second), &tokenStore{stderr: stderr})
+	case "transcripts":
+		return runTranscriptsCommand(args, stdout, stderr, stdin, newClient(30*time.Second), &tokenStore{stderr: stderr})
 	case "docs":
 		return runDocsCommand(args, stdout, stderr, docs.DefaultBaseURL)
 	case "doctor":
