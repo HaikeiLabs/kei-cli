@@ -38,18 +38,24 @@ func TestWorkspaceDelegationCeilingGetUsesWorkspaceScope(t *testing.T) {
 
 func TestWorkspaceDelegationCeilingSelectionUsesCLIWorkspacePriority(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		flag     string
-		env      string
-		saved    string
-		wantName string
+		name      string
+		flag      string
+		env       string
+		envID     string
+		saved     string
+		wantName  string
+		wantIDEnv bool
 	}{
-		{name: "explicit flag overrides environment", flag: "Main", env: "Other", wantName: "Main"},
+		{name: "explicit flag overrides environment", flag: "Main", env: "Other", envID: "Other", wantName: "Main"},
+		{name: "workspace environment overrides deprecated ID", env: "Main", envID: "Other", wantName: "Main"},
 		{name: "environment selected", env: "Other", wantName: "Other"},
+		{name: "deprecated workspace ID selected", envID: "44444444-4444-4444-4444-444444444444", wantName: "Other", wantIDEnv: true},
+		{name: "deprecated ID overrides saved workspace", envID: "44444444-4444-4444-4444-444444444444", saved: "Main", wantName: "Other", wantIDEnv: true},
 		{name: "saved workspace selected", saved: "Other", wantName: "Other"},
 		{name: "organization default selected", wantName: "Main"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
 			fake, store := newProfileConsole(t, func(w http.ResponseWriter, r consoleRequest) {
 				if r.Path == "/api/v1/organizations/"+testProfileOrgID+"/workspaces" {
 					_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true},{"id":"44444444-4444-4444-4444-444444444444","name":"Other"}]`))
@@ -58,9 +64,9 @@ func TestWorkspaceDelegationCeilingSelectionUsesCLIWorkspacePriority(t *testing.
 				_, _ = w.Write([]byte(workspaceDelegationCeilingJSON))
 			})
 			fake.workspacesJSON = `[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true},{"id":"44444444-4444-4444-4444-444444444444","name":"Other"}]`
-			if tc.env != "" {
-				t.Setenv("KEI_WORKSPACE", tc.env)
-			}
+			// newFakeConsole clears these by design; explicitly set both for each case.
+			t.Setenv("KEI_WORKSPACE", tc.env)
+			t.Setenv("KEI_WORKSPACE_ID", tc.envID)
 			if tc.saved != "" {
 				if err := saveCurrentWorkspace(keiWebURL(), tc.saved); err != nil {
 					t.Fatal(err)
@@ -84,11 +90,21 @@ func TestWorkspaceDelegationCeilingSelectionUsesCLIWorkspacePriority(t *testing.
 			if tc.wantName == "Main" && !strings.Contains(requests[0].Path, testWorkspaceID) {
 				t.Fatalf("selected workspace path = %q", requests[0].Path)
 			}
+			selection, err := selectWorkspace(tc.flag, keiWebURL())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if selection.fromIDEnv != tc.wantIDEnv {
+				t.Fatalf("deprecated ID selection marker = %v, want %v", selection.fromIDEnv, tc.wantIDEnv)
+			}
 		})
 	}
 }
 
 func TestWorkspaceDelegationCeilingMissingSelectionFailsClosed(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("KEI_WORKSPACE", "")
+	t.Setenv("KEI_WORKSPACE_ID", "")
 	fake, store := newProfileConsole(t, failOnRequest(t))
 	fake.workspacesJSON = `[]`
 	var stdout, stderr bytes.Buffer
