@@ -144,7 +144,7 @@ func runWorkspaceDelegationCeilingUpdate(args []string, stdout, stderr io.Writer
 }
 
 func warnCeilingUpdateOutcome(stderr io.Writer, workspaceID string) {
-	fmt.Fprintf(stderr, "The PATCH may have succeeded despite this error; verify before retrying: kei workspaces delegation-ceiling get --workspace %q\n", workspaceID)
+	fmt.Fprintf(stderr, "The PATCH may have succeeded despite this error; verify before retrying: kei workspaces delegation-ceiling get --workspace %s\n", shellQuoteArgument(terminalSafe(workspaceID)))
 }
 
 func decodeWorkspaceDelegationCeiling(payload []byte) (workspaceDelegationCeiling, error) {
