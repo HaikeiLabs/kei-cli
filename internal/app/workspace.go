@@ -32,6 +32,7 @@ var workspaceGroup = commandGroup{
 		{name: "update", summary: "Rename a workspace"},
 		{name: "create", summary: "Create a new workspace"},
 		{name: "members", summary: "List or add workspace members"},
+		{name: "delegation-ceiling", summary: "Read or update the delegation authority ceiling"},
 	},
 }
 
@@ -40,6 +41,7 @@ var usageWorkspaces = registerUsage(usageAreaWorkspaces, 10, "kei workspaces lis
 
 // usageWorkspacesMembers is the kei help entry for kei workspaces members.
 var usageWorkspacesMembers = registerUsage(usageAreaWorkspaces, 15, "kei workspaces members list WORKSPACE [--json] | add WORKSPACE USER [--role member] [--yes]", "list a workspace's members or add one")
+var usageWorkspaceDelegationCeiling = registerUsage(usageAreaWorkspaces, 20, "kei workspaces delegation-ceiling get|update --workspace WORKSPACE [--max-authority-duration-seconds SECONDS]", "read or update the ceiling for newly issued delegations; update takes positive integer seconds")
 
 func runWorkspaceCommand(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore) int {
 	sub, rest, code, handled := workspaceGroup.dispatch(args, stdout, stderr)
@@ -61,6 +63,8 @@ func runWorkspaceCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 		return runWorkspaceUpdateCommand(rest, stdout, stderr, client, store)
 	case "members":
 		return runWorkspaceMembersCommand(rest, stdout, stderr, stdin, client, store)
+	case "delegation-ceiling":
+		return runWorkspaceDelegationCeilingCommand(rest, stdout, stderr, client, store)
 	default:
 		panic("unexpected subcommand: " + sub)
 	}
