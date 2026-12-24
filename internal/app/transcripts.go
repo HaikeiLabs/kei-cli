@@ -145,7 +145,7 @@ var transcriptsOperationGroup = commandGroup{
 
 var usageTranscripts = []usageEntry{
 	registerUsage(usageAreaAudit, 60, "kei transcripts status --workspace ID [--json]", "show capture state"),
-	registerUsage(usageAreaAudit, 61, "kei transcripts enable|disable --workspace ID [--terms-version VERSION] [--yes]", "manage capture; disabling retains stored history"),
+	registerUsage(usageAreaAudit, 61, "kei transcripts enable|disable --workspace ID --confirm-workspace NAME [--terms-version VERSION] [--no-kei-key --confirm-key-disclosure TEXT] [--yes]", "manage capture; disabling retains stored history"),
 	registerUsage(usageAreaAudit, 62, "kei transcripts purge organization|workspace|session [ID] --request-id UUID --confirm-scope TEXT [--workspace ID] [--yes]", "start a typed, idempotent purge"),
 	registerUsage(usageAreaAudit, 63, "kei transcripts operation get ID (--workspace ID|--organization) [--json]", "read purge or export status"),
 }
