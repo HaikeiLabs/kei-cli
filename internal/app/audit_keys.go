@@ -119,7 +119,7 @@ var auditGroup = commandGroup{
 // usageAuditKeys holds the kei help entries for the kei audit keys
 // subcommands in this file.
 var usageAuditKeys = []usageEntry{
-	registerUsage(usageAreaAudit, 30, "kei audit keys create [--identity-out PATH] [--name NAME] [--force]", "create an audit-args encryption identity"),
+	registerUsage(usageAreaAudit, 30, "kei audit keys create [--purpose audit_args|transcript] [--identity-out PATH|--private-key-out PATH] [--name NAME] [--force]", "create an audit or transcript encryption recipient"),
 	registerUsage(usageAreaAudit, 40, "kei audit keys list", "list audit-args encryption keys"),
 	registerUsage(usageAreaAudit, 50, "kei audit keys disable KEY", "disable an audit-args encryption key"),
 }
@@ -162,6 +162,14 @@ func runAuditKeysCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 	}
 	switch sub {
 	case "create":
+		for i, arg := range rest {
+			if arg == "--purpose" && i+1 < len(rest) && rest[i+1] == "transcript" {
+				return runTranscriptKeyCreate(rest, stdout, stderr, client, store)
+			}
+			if strings.HasPrefix(arg, "--purpose=transcript") {
+				return runTranscriptKeyCreate(rest, stdout, stderr, client, store)
+			}
+		}
 		return runAuditKeysCreateCommand(rest, stdout, stderr, stdin, client, store)
 	case "list":
 		return runAuditKeysListCommand(rest, stdout, stderr, client, store)

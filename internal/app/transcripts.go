@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -21,6 +22,7 @@ type transcriptSettings struct {
 	EnabledBy        string `json:"enabled_by,omitempty"`
 	EnabledAt        string `json:"enabled_at,omitempty"`
 	PurgeOperationID string `json:"purge_operation_id,omitempty"`
+	KeiKeyEnabled    bool   `json:"kei_key_enabled"`
 }
 
 type transcriptOperation struct {
@@ -52,7 +54,7 @@ func (a transcriptAPI) settings(workspaceID string) (transcriptSettings, []byte,
 	return settings, payload, nil
 }
 
-func (a transcriptAPI) updateSettings(workspaceID string, body map[string]string, mask string) (transcriptSettings, []byte, error) {
+func (a transcriptAPI) updateSettings(workspaceID string, body map[string]any, mask string) (transcriptSettings, []byte, error) {
 	var settings transcriptSettings
 	query := url.Values{"update_mask": []string{mask}}
 	_, payload, err := a.session.do(http.MethodPatch, a.workspacePath(workspaceID)+"/transcript-settings", query, body)
@@ -63,6 +65,17 @@ func (a transcriptAPI) updateSettings(workspaceID string, body map[string]string
 		return settings, nil, fmt.Errorf("decode transcript settings: %w", err)
 	}
 	return settings, payload, nil
+}
+
+func (a transcriptAPI) get(path string, out any) ([]byte, error) {
+	_, payload, err := a.session.do(http.MethodGet, path, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(payload, out); err != nil {
+		return nil, fmt.Errorf("decode transcript response: %w", err)
+	}
+	return payload, nil
 }
 
 func (a transcriptAPI) purge(scope, workspaceID, sessionID, requestID string) (transcriptOperation, []byte, error) {
@@ -132,7 +145,7 @@ var transcriptsOperationGroup = commandGroup{
 
 var usageTranscripts = []usageEntry{
 	registerUsage(usageAreaAudit, 60, "kei transcripts status --workspace ID [--json]", "show capture state"),
-	registerUsage(usageAreaAudit, 61, "kei transcripts enable|disable --workspace ID [--terms-version VERSION] [--yes]", "manage capture; disabling retains stored history"),
+	registerUsage(usageAreaAudit, 61, "kei transcripts enable|disable --workspace ID --confirm-workspace NAME [--terms-version VERSION] [--no-kei-key --confirm-key-disclosure TEXT] [--yes]", "manage capture; disabling retains stored history"),
 	registerUsage(usageAreaAudit, 62, "kei transcripts purge organization|workspace|session [ID] --request-id UUID --confirm-scope TEXT [--workspace ID] [--yes]", "start a typed, idempotent purge"),
 	registerUsage(usageAreaAudit, 63, "kei transcripts operation get ID (--workspace ID|--organization) [--json]", "read purge or export status"),
 }
@@ -196,6 +209,27 @@ func runTranscriptsStatus(args []string, stdout, stderr io.Writer, client *http.
 	return 0
 }
 
+var managedTranscriptKeyPollInterval = 5 * time.Second
+
+func waitForManagedTranscriptKey(api transcriptAPI) (bool, error) {
+	deadline := time.Now().Add(5 * time.Minute)
+	for {
+		var keys auditKeyListResponse
+		if _, err := api.get("/api/v1/organizations/"+url.PathEscape(api.session.orgID)+"/audit-encryption-keys?purpose=transcript", &keys); err != nil {
+			return false, err
+		}
+		for _, key := range keys.Keys {
+			if key.Kind == "kei_managed" && strings.EqualFold(key.State, "active") {
+				return true, nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return false, nil
+		}
+		time.Sleep(managedTranscriptKeyPollInterval)
+	}
+}
+
 func runTranscriptsSettings(args []string, stdout, stderr io.Writer, stdin io.Reader, client *http.Client, store credentialStore, enable bool) int {
 	verb := "disable"
 	if enable {
@@ -205,6 +239,9 @@ func runTranscriptsSettings(args []string, stdout, stderr io.Writer, stdin io.Re
 	lc := newCommandFlags("transcripts", verb, "Manage transcript capture for a workspace", stdout, stderr)
 	workspace := lc.fs.String("workspace", "", "workspace ID")
 	termsVersion := lc.fs.String("terms-version", "", "accepted transcript capture notice version (required when enabling)")
+	confirmName := lc.fs.String("confirm-workspace", "", "type the exact workspace name to confirm (required)")
+	noKeiKey := lc.fs.Bool("no-kei-key", false, "exclude Kei-managed keys (requires an active customer key and typed disclosure)")
+	keyDisclosure := lc.fs.String("confirm-key-disclosure", "", "type the exact customer-key disclosure when --no-kei-key is set")
 	yes := yesFlag(lc.fs)
 	jsonOutput := jsonFlag(lc.fs)
 	if rc, ok := parseOrgLeaf(lc, args); !ok {
@@ -222,20 +259,106 @@ func runTranscriptsSettings(args []string, stdout, stderr io.Writer, stdin io.Re
 	if !ok {
 		return 1
 	}
+	settings, _, err := api.settings(*workspace)
+	if err != nil {
+		return transcriptFailed(command, err, stderr)
+	}
+	var workspaces []workspaceInfo
+	if _, err := api.get("/api/v1/organizations/"+url.PathEscape(api.session.orgID)+"/workspaces", &workspaces); err != nil {
+		return transcriptFailed(command, err, stderr)
+	}
+	workspaceName := ""
+	for _, item := range workspaces {
+		if item.ID == *workspace {
+			workspaceName = item.Name
+			break
+		}
+	}
+	if workspaceName == "" {
+		fmt.Fprintln(stderr, "workspace is not visible to this account")
+		return 1
+	}
+	if strings.TrimSpace(*confirmName) != workspaceName {
+		fmt.Fprintf(stderr, "confirmation mismatch: pass --confirm-workspace %q exactly\n", terminalSafe(workspaceName))
+		return 2
+	}
 	if enable {
+		if *noKeiKey && strings.TrimSpace(*keyDisclosure) != "If you lose your keys, Kei cannot recover these transcripts." {
+			fmt.Fprintln(stderr, "--no-kei-key requires --confirm-key-disclosure to match the exact customer-key recovery disclosure")
+			return 2
+		}
+		if strings.EqualFold(settings.State, "purging") {
+			fmt.Fprintln(stderr, "cannot enable transcript capture while a purge is in progress")
+			return 1
+		}
+		enabled, err := (featureFlagClient{session: api.session}).enabled("transcript_capture")
+		if err != nil {
+			return transcriptFailed(command, err, stderr)
+		}
+		if !enabled {
+			fmt.Fprintln(stderr, "transcript capture is unavailable: feature flag is off or missing")
+			return 1
+		}
+		entitlement := struct {
+			TranscriptCapture bool `json:"transcript_capture"`
+			RetentionDays     int  `json:"retention_days"`
+		}{}
+		if _, err := api.get("/api/v1/organizations/"+url.PathEscape(api.session.orgID)+"/transcript-entitlement-projection", &entitlement); err != nil {
+			return transcriptFailed(command, err, stderr)
+		}
+		if !entitlement.TranscriptCapture || entitlement.RetentionDays <= 0 {
+			fmt.Fprintln(stderr, "transcript capture requires an active paid entitlement and positive retention")
+			return 1
+		}
+		if *noKeiKey {
+			const disclosure = "If you lose your keys, Kei cannot recover these transcripts."
+			if strings.TrimSpace(*keyDisclosure) != disclosure {
+				fmt.Fprintf(stderr, "--no-kei-key requires --confirm-key-disclosure %q\n", disclosure)
+				return 2
+			}
+			var keys auditKeyListResponse
+			if _, err := api.get("/api/v1/organizations/"+url.PathEscape(api.session.orgID)+"/audit-encryption-keys?purpose=transcript", &keys); err != nil {
+				return transcriptFailed(command, err, stderr)
+			}
+			customer := false
+			for _, key := range keys.Keys {
+				if key.Kind == "customer" && strings.EqualFold(key.State, "active") {
+					customer = true
+					break
+				}
+			}
+			if !customer {
+				fmt.Fprintln(stderr, "cannot exclude the Kei-managed key without an active customer transcript key")
+				return 1
+			}
+		} else {
+			managed, err := waitForManagedTranscriptKey(api)
+			if err != nil {
+				return transcriptFailed(command, err, stderr)
+			}
+			if !managed {
+				fmt.Fprintln(stderr, "timed out waiting for the active Kei-managed transcript recipient key; capture was not enabled")
+				return 1
+			}
+		}
+		fmt.Fprintf(stderr, "Transcript capture: paid add-on\nRetention: %d days\nPrice: unavailable (no supported CLI price/config source is defined)\n", entitlement.RetentionDays)
 		fmt.Fprintln(stderr, "Conversations in this workspace are recorded and encrypted for your organization's administrators. Source records may include messages, tool calls and results, code, and file or external-data excerpts. Known credential patterns are redacted, but redaction may miss secrets or personal, customer, confidential, or proprietary data.")
 	} else {
 		fmt.Fprintln(stderr, "Disabling capture stops future capture and rejects queued work from the prior capture epoch. It does not delete stored transcripts; existing history remains exportable until retention expiry or an explicit purge.")
 	}
-	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Set transcript capture to %t for workspace %s?", enable, terminalSafe(*workspace))) {
+	if !confirmWrite(stdin, stderr, *yes, fmt.Sprintf("Set transcript capture to %t for workspace %s?", enable, terminalSafe(workspaceName))) {
 		return 2
 	}
-	body := map[string]string{"state": "disabled"}
+	body := map[string]any{"state": "disabled"}
 	mask := "state"
 	if enable {
 		body["state"] = "enabled"
 		body["terms_version"] = strings.TrimSpace(*termsVersion)
 		mask = "state,terms_version"
+		if *noKeiKey {
+			body["kei_key_enabled"] = false
+			mask += ",kei_key_enabled"
+		}
 	}
 	settings, payload, err := api.updateSettings(*workspace, body, mask)
 	if err != nil {
@@ -244,7 +367,7 @@ func runTranscriptsSettings(args []string, stdout, stderr io.Writer, stdin io.Re
 	if *jsonOutput {
 		return writeIndentedJSON(stdout, stderr, command, payload)
 	}
-	fmt.Fprintf(stdout, "Transcript capture is %s for workspace %s (epoch %d).\n", terminalSafe(settings.State), terminalSafe(*workspace), settings.CaptureEpoch)
+	fmt.Fprintf(stdout, "Transcript capture is %s for workspace %s (epoch %d).\n", terminalSafe(settings.State), terminalSafe(workspaceName), settings.CaptureEpoch)
 	if !enable {
 		fmt.Fprintln(stdout, "Stored transcripts were not deleted.")
 	}

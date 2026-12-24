@@ -153,6 +153,17 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 	}
 
 	fmt.Fprintf(stdout, "Organization: %s\nWorkspace: %s\n", orgName, workspaceName)
+	api, ok := openTranscriptAPI("connect", stderr, client, store)
+	if !ok {
+		return 1
+	}
+	settings, _, err := api.settings(workspaceID)
+	if err != nil {
+		fmt.Fprintf(stderr, "connect: could not verify transcript capture state; showing the disclosure to be safe: %v\n", err)
+		fmt.Fprintln(stdout, "Conversations in this workspace may be recorded and encrypted for your organization's administrators.")
+	} else if strings.EqualFold(settings.State, "enabled") {
+		fmt.Fprintln(stdout, "Conversations in this workspace are recorded and encrypted for your organization's administrators.")
+	}
 	if !confirmAction(stdin, stderr, *yes, interactive, "Connect this machine to Kei?") {
 		fmt.Fprintln(stderr, "connect aborted")
 		return 2
