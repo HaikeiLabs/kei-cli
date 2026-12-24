@@ -58,6 +58,8 @@ func connectConsole(t *testing.T) (*httptest.Server, *memoryCredentialStore) {
 			_, _ = w.Write([]byte(`{"id":"org-1","name":"Acme Corp"}`))
 		case "/api/v1/organizations/org-1/workspaces":
 			_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true}]`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/transcript-settings":
+			_, _ = w.Write([]byte(`{"state":"disabled"}`))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.Path)
 			w.WriteHeader(http.StatusTeapot)
@@ -173,6 +175,8 @@ func TestConnectResolvesWorkspaceNameToID(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"org-1","name":"Acme Corp"}`))
 		case r.Path == "/api/v1/organizations/org-1/workspaces":
 			_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true}]`))
+		case r.Path == "/api/v1/organizations/org-1/workspaces/"+testWorkspaceID+"/transcript-settings":
+			_, _ = w.Write([]byte(`{"state":"disabled"}`))
 		case r.Method == http.MethodPost && r.Path == "/api/v1/organizations/org-1/runtime-installations":
 			initBody = r.Body
 			w.WriteHeader(http.StatusCreated)
@@ -230,6 +234,8 @@ func TestConnectUsesDefaultWorkspaceWithoutFlag(t *testing.T) {
 		switch r.Path {
 		case "/api/v1/organizations/org-1":
 			_, _ = w.Write([]byte(`{"id":"org-1","name":"Acme Corp"}`))
+		case "/api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/transcript-settings":
+			_, _ = w.Write([]byte(`{"state":"disabled"}`))
 		default:
 			t.Errorf("unexpected request %s %s", r.Method, r.Path)
 			w.WriteHeader(http.StatusTeapot)
@@ -285,6 +291,8 @@ func TestConnectSetupRunsTheRealSetupPathAndVerifiesTheToken(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"org-1","name":"Acme Corp"}`))
 		case r.Path == "/api/v1/organizations/org-1/workspaces":
 			_, _ = w.Write([]byte(`[{"id":"` + testWorkspaceID + `","name":"Main","is_default":true}]`))
+		case r.Path == "/api/v1/organizations/org-1/workspaces/"+testWorkspaceID+"/transcript-settings":
+			_, _ = w.Write([]byte(`{"state":"disabled"}`))
 		case r.Method == http.MethodPost && r.Path == "/api/v1/organizations/org-1/runtime-installations":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"` + installationID + `","platform":"cli","status":"pending"}`))

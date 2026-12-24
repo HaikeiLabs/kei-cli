@@ -1104,6 +1104,27 @@ kei audit export --workspace prod --format csv --from 2026-12-01T00:00:00Z --wai
 To read one record's encrypted tool arguments, pass its span ID to
 `kei audit decrypt --record` (see `kei audit keys`).
 
+## Transcript capture
+
+`kei transcripts enable --workspace WORKSPACE_ID --terms-version VERSION`
+checks the `transcript_capture` feature flag, the paid entitlement and retention,
+and an active Kei-managed recipient key before it enables capture. It shows the
+capture disclosure and requires the exact workspace name with
+`--confirm-workspace NAME`; `--yes` does not skip that typed confirmation.
+`--no-kei-key` is available only when an active customer transcript key exists
+and requires the exact disclosure `If you lose your keys, Kei cannot recover
+these transcripts.` through `--confirm-key-disclosure`.
+
+`kei audit keys create --purpose transcript` creates a hybrid post-quantum
+recipient and completes the catalog proof-of-possession challenge. It stores the
+private key in a new local file with mode 0600 (`--private-key-out PATH` can
+select the path); move that file to your secret manager and remove the local
+copy. The CLI does not yet have a secret-manager write resolver for this key.
+
+The transcript entitlement projection includes retention but has no supported
+price/config field, and ADR-055 §7 defines no price API for the CLI. The CLI
+therefore reports price as unavailable rather than inventing a value or route.
+
 ## Rotating a runtime credential into AWS Secrets Manager
 
 When a runtime's Kubernetes secret is owned by an ExternalSecret that syncs
