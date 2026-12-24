@@ -1106,7 +1106,7 @@ To read one record's encrypted tool arguments, pass its span ID to
 
 ## Transcript capture
 
-`kei transcripts enable --workspace WORKSPACE_ID --terms-version VERSION`
+`kei transcripts enable --workspace WORKSPACE_ID --confirm-workspace "Main" --terms-version VERSION`
 checks the `transcript_capture` feature flag, the paid entitlement and retention,
 and an active Kei-managed recipient key before it enables capture. It shows the
 capture disclosure and requires the exact workspace name with
