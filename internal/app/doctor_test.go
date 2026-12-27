@@ -171,6 +171,18 @@ func TestCheckHeartbeat(t *testing.T) {
 	}
 }
 
+// Once kei-proxy keeps its own log file, that is where its heartbeat errors are.
+func TestCheckHeartbeatPointsAtTheRotatedLog(t *testing.T) {
+	const rotated = "/home/test/Library/Logs/kei-proxy/runtime.log"
+	p := fakeDoctorProbes(t, nil)
+	p.goos = "darwin"
+	p.fileModTime = func(path string) (time.Time, bool) { return time.Time{}, path == rotated }
+	got := checkHeartbeat(p, doctorResult{Status: doctorPass})
+	if !strings.Contains(got.Detail, rotated) {
+		t.Fatalf("detail = %q, want it to name %s", got.Detail, rotated)
+	}
+}
+
 func TestCheckHeartbeatServer(t *testing.T) {
 	now := doctorNow
 	fresh := now.Add(-40 * time.Second)
