@@ -149,6 +149,7 @@ func runRuntimeHeartbeatCommand(args []string, stdout, stderr io.Writer) int {
 		"KEI_RUNTIME_CONTROL_PLANE_URL="+config.ControlPlaneURL,
 		"KEI_RUNTIME_TOKEN="+config.RuntimeToken,
 	)
+	command.Env = append(command.Env, runtimeLogEnv()...)
 	if err := command.Run(); err != nil {
 		fmt.Fprintf(stderr, "runtime heartbeat: %v\n", err)
 		return 1

@@ -485,6 +485,11 @@ func checkHeartbeat(p doctorProbes, service doctorResult) doctorResult {
 		logHint = "~/Library/Logs/kei-runtime.log"
 		if home, err := p.home(); err == nil {
 			logHint = launchdLogPath(home)
+			// Name both: a config error is only in launchd's log, and the
+			// other file is old if kei-proxy no longer writes to it.
+			if _, ok := p.fileModTime(runtimeLogPath(home)); ok {
+				logHint = runtimeLogPath(home) + " and " + logHint
+			}
 		}
 	}
 	r.Detail = "last heartbeat time is not recorded locally; check " + logHint
