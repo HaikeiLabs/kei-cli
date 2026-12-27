@@ -276,6 +276,32 @@ func launchdLogPath(home string) string {
 	return filepath.Join(home, "Library", "Logs", "kei-runtime.log")
 }
 
+// runtimeLogPath is the log file that kei-proxy keeps small by itself for the
+// LaunchAgent; launchd never shortens launchdLogPath. The two must differ:
+// kei-proxy refuses a file that its stderr already goes to.
+func runtimeLogPath(home string) string {
+	return filepath.Join(home, "Library", "Logs", "kei-proxy", "runtime.log")
+}
+
+// runtimeLogEnv returns the KEI_LOG_FILE setting for kei-proxy when launchd
+// started this process as the runtime service, and nothing otherwise. launchd
+// names the job in XPC_SERVICE_NAME. The setting is made here and not in the
+// plist, so that a service installed by an older kei has it after an upgrade.
+// A KEI_LOG_FILE that is already set, also to nothing, is left alone.
+func runtimeLogEnv() []string {
+	if os.Getenv("XPC_SERVICE_NAME") != serviceNameFor("darwin") {
+		return nil
+	}
+	if _, set := os.LookupEnv("KEI_LOG_FILE"); set {
+		return nil
+	}
+	home, err := userHomeDirFn()
+	if err != nil {
+		return nil
+	}
+	return []string{"KEI_LOG_FILE=" + runtimeLogPath(home)}
+}
+
 func installLaunchdService(path, keiBinary, configPath string, stdout io.Writer) error {
 	name := serviceName()
 	home, err := userHomeDirFn()

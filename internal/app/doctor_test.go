@@ -171,6 +171,35 @@ func TestCheckHeartbeat(t *testing.T) {
 	}
 }
 
+// Once kei-proxy has its own log file, doctor names both: a config error is only
+// in launchd's log, and the other file is old if kei-proxy stopped writing to it.
+func TestCheckHeartbeatNamesBothLogs(t *testing.T) {
+	const own, launchd = "/home/test/Library/Logs/kei-proxy/runtime.log", "/home/test/Library/Logs/kei-runtime.log"
+	for _, tt := range []struct {
+		name            string
+		goos            string
+		exists, badConf bool
+		want            string
+	}{
+		{name: "both files", goos: "darwin", exists: true, want: "check " + own + " and " + launchd},
+		{name: "invalid config", goos: "darwin", exists: true, badConf: true, want: "check " + own + " and " + launchd},
+		{name: "no file of its own yet", goos: "darwin", want: "check " + launchd},
+		{name: "linux", goos: "linux", exists: true, want: "check journalctl --user -u kei"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := fakeDoctorProbes(t, nil)
+			p.goos = tt.goos
+			p.fileModTime = func(path string) (time.Time, bool) { return time.Time{}, tt.exists && path == own }
+			if tt.badConf {
+				p.loadConfig = func(string) (runtimeConfig, error) { return runtimeConfig{}, errors.New("invalid config") }
+			}
+			if got := checkHeartbeat(p, doctorResult{Status: doctorPass}); !strings.HasSuffix(got.Detail, tt.want) {
+				t.Fatalf("detail = %q, want it to end with %q", got.Detail, tt.want)
+			}
+		})
+	}
+}
+
 func TestCheckHeartbeatServer(t *testing.T) {
 	now := doctorNow
 	fresh := now.Add(-40 * time.Second)

@@ -197,8 +197,21 @@ kei runtime service uninstall
 (`~/Library/LaunchAgents/com.haikeilabs.kei-runtime.plist`) or a systemd
 `--user` unit on Linux (`~/.config/systemd/user/kei.service`), then loads
 and starts it. The service runs `kei runtime heartbeat --config <path>` on a
-loop and restarts automatically if it exits. On macOS, logs go to
-`~/Library/Logs/kei-runtime.log`.
+loop and restarts automatically if it exits.
+
+On macOS the service has two log files:
+
+- `~/Library/Logs/kei-proxy/runtime.log` is the log of `kei-proxy`. It keeps
+  three files of at most 5 MiB. This needs `kei-proxy` 0.23.0 or later; an
+  older one logs to the file below.
+- `~/Library/Logs/kei-runtime.log` has the rest: a missing or invalid config
+  file or token, and crash reports. macOS never shortens it. To make space, run
+  `kei runtime service uninstall`, delete the file, and install again.
+
+To use another path, set `KEI_LOG_FILE` under `EnvironmentVariables` in the
+LaunchAgent. An empty value turns the separate log off. `kei runtime service
+install` writes the LaunchAgent again, without your change. On Linux, logs go to
+the journal: `journalctl --user -u kei`.
 
 `kei runtime service status` reports whether the service is installed and
 running. An installation that has never sent a heartbeat reports as
