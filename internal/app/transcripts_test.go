@@ -50,6 +50,14 @@ func TestTranscriptsStatusReadsWorkspaceSettings(t *testing.T) {
 
 func TestTranscriptsDisableStatesThatHistoryRemains(t *testing.T) {
 	server, store := transcriptTestConsole(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/workspaces/"+transcriptTestWorkspace+"/transcript-settings" {
+			_, _ = w.Write([]byte(`{"state":"disabled","capture_epoch":7}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/workspaces" {
+			_, _ = w.Write([]byte(`[{"id":"` + transcriptTestWorkspace + `","name":"Main"}]`))
+			return
+		}
 		if r.Method != http.MethodPatch || r.URL.Path != "/api/v1/organizations/org-1/workspaces/"+transcriptTestWorkspace+"/transcript-settings" {
 			t.Errorf("request = %s %s", r.Method, r.URL.Path)
 		}
@@ -67,7 +75,7 @@ func TestTranscriptsDisableStatesThatHistoryRemains(t *testing.T) {
 		_, _ = w.Write([]byte(`{"state":"disabled","capture_epoch":8}`))
 	})
 	var stdout, stderr bytes.Buffer
-	code := runTranscriptsCommand([]string{"disable", "--workspace", transcriptTestWorkspace, "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
+	code := runTranscriptsCommand([]string{"disable", "--workspace", transcriptTestWorkspace, "--confirm-workspace", "Main", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
 	if code != 0 || !strings.Contains(stderr.String(), "does not delete stored transcripts") || !strings.Contains(stdout.String(), "Stored transcripts were not deleted") {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
@@ -75,6 +83,26 @@ func TestTranscriptsDisableStatesThatHistoryRemains(t *testing.T) {
 
 func TestTranscriptsEnableRequiresNoticeVersionAndSendsIt(t *testing.T) {
 	server, store := transcriptTestConsole(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/workspaces/"+transcriptTestWorkspace+"/transcript-settings" {
+			_, _ = w.Write([]byte(`{"state":"disabled","capture_epoch":1}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/workspaces" {
+			_, _ = w.Write([]byte(`[{"id":"` + transcriptTestWorkspace + `","name":"Main"}]`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/feature-flags" {
+			_, _ = w.Write([]byte(`{"flags":{"transcript_capture":true}}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/transcript-entitlement-projection" {
+			_, _ = w.Write([]byte(`{"transcript_capture":true,"retention_days":90}`))
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/organizations/org-1/audit-encryption-keys" {
+			_, _ = w.Write([]byte(`{"audit_encryption_keys":[{"key_id":"managed-1","state":"active","kind":"kei_managed"}]}`))
+			return
+		}
 		if r.Method != http.MethodPatch || r.URL.Query().Get("update_mask") != "state,terms_version" {
 			t.Errorf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
@@ -89,10 +117,32 @@ func TestTranscriptsEnableRequiresNoticeVersionAndSendsIt(t *testing.T) {
 		_, _ = w.Write([]byte(`{"state":"enabled","capture_epoch":9}`))
 	})
 	var stdout, stderr bytes.Buffer
-	args := []string{"enable", "--workspace", transcriptTestWorkspace, "--terms-version", "notice-v1", "--yes"}
+	args := []string{"enable", "--workspace", transcriptTestWorkspace, "--confirm-workspace", "Main", "--terms-version", "notice-v1", "--yes"}
 	code := runTranscriptsCommand(args, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
-	if code != 0 || !strings.Contains(stderr.String(), "recorded and encrypted") || !strings.Contains(stdout.String(), "Transcript capture is enabled") {
+	if code != 0 || !strings.Contains(stderr.String(), "recorded and encrypted") || !strings.Contains(stderr.String(), "Retention: 90 days") || !strings.Contains(stderr.String(), "Price: unavailable") || !strings.Contains(stdout.String(), "Transcript capture is enabled") {
 		t.Fatalf("exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestTranscriptsEnableMismatchedWorkspaceConfirmationMakesNoWrite(t *testing.T) {
+	requests := 0
+	server, store := transcriptTestConsole(t, func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/transcript-settings") {
+			_, _ = w.Write([]byte(`{"state":"disabled"}`))
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/workspaces") {
+			_, _ = w.Write([]byte(`[{"id":"` + transcriptTestWorkspace + `","name":"Main"}]`))
+			return
+		}
+		t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+	})
+	var stdout, stderr bytes.Buffer
+	args := []string{"enable", "--workspace", transcriptTestWorkspace, "--confirm-workspace", "Wrong", "--terms-version", "notice-v1", "--yes"}
+	code := runTranscriptsCommand(args, &stdout, &stderr, strings.NewReader(""), server.Client(), store)
+	if code != 2 || requests != 2 || !strings.Contains(stderr.String(), "confirmation mismatch") {
+		t.Fatalf("exit=%d requests=%d stderr=%q", code, requests, stderr.String())
 	}
 }
 

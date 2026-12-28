@@ -77,6 +77,8 @@ func newFakeBots(t *testing.T) *fakeBots {
 			answer(0, `{"id":"org-1","name":"Acme Corp"}`)
 		case "GET /api/v1/organizations/org-1/workspaces":
 			answer(0, `[{"id":"`+testWorkspaceID+`","name":"Main","is_default":true},{"id":"`+otherSpace+`","name":"Lab"}]`)
+		case "GET /api/v1/organizations/org-1/workspaces/" + testWorkspaceID + "/transcript-settings":
+			answer(0, `{"state":"disabled"}`)
 		case "GET " + strings.TrimSuffix(botPath, "/"):
 			if f.noBots {
 				answer(f.listStatus, `{"runtime_installations":[]}`)
