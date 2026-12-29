@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -215,6 +216,75 @@ func TestAuditExportWaitJSONPrintsOperation(t *testing.T) {
 	}
 	if !op.Done || op.Result.RecordCount != 42 || op.Name != "operations/"+auditTestOperationID {
 		t.Fatalf("operation = %+v", op)
+	}
+}
+
+// TestAuditExportWarnsAboutRecordsLeftOut: records that are missing from the
+// file are named on stderr only. Stdout, the file and the exit code are those
+// of a complete export.
+func TestAuditExportWarnsAboutRecordsLeftOut(t *testing.T) {
+	const file = "timestamp,user\n2026-12-17T10:00:00Z,alice\n"
+	download := regexp.MustCompile(`http://[^/]+/download`)
+	for _, mode := range []struct {
+		name string
+		args []string
+		out  bool
+	}{
+		{"url", nil, false},
+		{"file", nil, true},
+		{"json", []string{"--json"}, false},
+		{"file and json", []string{"--json"}, true},
+	} {
+		// run returns stdout with the test server's address and the file name
+		// replaced, so two runs can be compared.
+		run := func(t *testing.T, field string) (stdout, stderr string) {
+			t.Helper()
+			fake := &exportFake{final: strings.Replace(succeededOperation(), `"record_count":42`, `"record_count":42`+field, 1)}
+			args := append([]string{"--workspace", "prod", "--wait"}, mode.args...)
+			out := filepath.Join(t.TempDir(), "audit.csv")
+			if mode.out {
+				args = append(args, "--out", out)
+			}
+			code, stdout, stderr := runAuditExportTest(t, fake, args...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr = %s", code, stderr)
+			}
+			if mode.out {
+				if data, err := os.ReadFile(out); err != nil || string(data) != file {
+					t.Errorf("file = %q, err = %v, want %q", data, err, file)
+				}
+			}
+			stdout = download.ReplaceAllString(stdout, "URL")
+			return strings.ReplaceAll(stdout, out, "FILE"), stderr
+		}
+		for _, tc := range []struct{ name, field, want string }{
+			{"missing", "", ""},
+			{"0", `,"records_left_out":0`, ""},
+			{"1", `,"records_left_out":1`, "warning: 1 record was too large for this export and was left out\n"},
+			{"3", `,"records_left_out":3`, "warning: 3 records were too large for this export and were left out\n"},
+		} {
+			t.Run(mode.name+"/"+tc.name, func(t *testing.T) {
+				complete, _ := run(t, "")
+				stdout, stderr := run(t, tc.field)
+				if stderr != tc.want {
+					t.Errorf("stderr = %q, want %q", stderr, tc.want)
+				}
+				if len(mode.args) == 0 {
+					if stdout != complete {
+						t.Errorf("stdout = %q, want %q", stdout, complete)
+					}
+					return
+				}
+				// --json prints the operation as the server sent it.
+				want := complete
+				if tc.field != "" {
+					want = strings.Replace(complete, `"record_count": 42`, `"record_count": 42,`+"\n    "+strings.Replace(tc.field[1:], ":", ": ", 1), 1)
+				}
+				if stdout != want {
+					t.Errorf("stdout = %q, want %q", stdout, want)
+				}
+			})
+		}
 	}
 }
 
