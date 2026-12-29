@@ -31,6 +31,9 @@ type auditOperation struct {
 		DownloadURL string `json:"download_url"`
 		ExpiresAt   string `json:"expires_at"`
 		RecordCount int    `json:"record_count"`
+		// RecordsLeftOut is how many records are not in the file, because a
+		// single record was too large. The server omits it when it is 0.
+		RecordsLeftOut int `json:"records_left_out"`
 	} `json:"result"`
 	Error *struct {
 		Message string `json:"message"`
@@ -138,6 +141,10 @@ func runAuditExportCommand(args []string, stdout, stderr io.Writer, client *http
 		}
 	}
 
+	if op.Done {
+		warnAuditRecordsLeftOut(stderr, op.Result.RecordsLeftOut)
+	}
+
 	if *asJSON {
 		return writeIndentedJSON(stdout, stderr, "audit export", payload)
 	}
@@ -152,6 +159,16 @@ func runAuditExportCommand(args []string, stdout, stderr io.Writer, client *http
 		safeFprintf(stdout, "Download URL (expires %s):\n%s\n", dashIfEmpty(op.Result.ExpiresAt), op.Result.DownloadURL)
 	}
 	return 0
+}
+
+// warnAuditRecordsLeftOut says that the exported file is not complete.
+func warnAuditRecordsLeftOut(stderr io.Writer, n int) {
+	switch {
+	case n == 1:
+		fmt.Fprintln(stderr, "warning: 1 record was too large for this export and was left out")
+	case n > 1:
+		fmt.Fprintf(stderr, "warning: %d records were too large for this export and were left out\n", n)
+	}
 }
 
 func decodeAuditOperation(payload []byte) (auditOperation, error) {

@@ -1108,7 +1108,10 @@ the default) or CSV. The export runs on the server as a long-running operation
 (AIP-151): without `--wait` the command prints the operation name and returns;
 with `--wait` it polls the operation for up to 10 minutes and prints the
 download URL, which expires; with `--wait --out FILE` it saves the file
-(mode 0600) instead. Exporting needs an organization owner or admin.
+(mode 0600) instead. When records were too large for the export, the file does
+not have them: a warning on stderr says how many, and `--json` shows the number
+as `records_left_out`. The exit code stays 0. Exporting needs an organization
+owner or admin.
 
 ```sh
 kei audit export --workspace prod --format csv --from 2026-12-01T00:00:00Z --wait --out audit.csv
