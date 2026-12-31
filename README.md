@@ -42,9 +42,13 @@ installation:
 
 ```sh
 # Install only kei-proxy (from the standalone kei-proxy release). The default
-# version is the pinned KEI_PROXY_VERSION; override it with -v.
+# version is the pinned KEI_PROXY_VERSION; use -v to select a specific release.
 curl -fsSL "https://haikeilabs.com/install.sh" \
   | sh -s -- --proxy-only -d "$HOME/.local/bin"
+
+# Example: install a specific published kei-proxy release.
+curl -fsSL "https://haikeilabs.com/install.sh" \
+  | sh -s -- --proxy-only -v 0.25.2 -d "$HOME/.local/bin"
 
 # Remove exactly the files the installer recorded (kei, kei-proxy, and the
 # manifest) from the install directory.
@@ -76,18 +80,23 @@ kei runtime update inspect         # inspect desired, current and latest proxy v
 
 `kei upgrade` resolves `latest.txt`; both upgrade forms then require the
 versioned signed runtime manifest. They verify its detached signature against
-the pinned release-signing public-key fingerprint, check the selected archive
-against the signed SHA-256 and release checksums, then replace `kei` and the
-bundled sibling `kei-proxy`. The no-argument spelling remains compatible for
-latest-release installs, but it is not a checksum-only fallback. Every upgrade
-fails closed if the manifest, signature, signer, or checksum is missing or
-invalid; historical releases without signed manifests are not supported by
-these upgrade commands. Neither a notice nor a policy read runs an upgrade; the
-operator must invoke an upgrade command. Both binaries are staged before
-replacement. The current executable's directory must be writable. To use a
-mirror or alternate endpoint, set `AWS_S3_RELEASES_URL_BASE`; otherwise `https://kei-cli-releases.s3.us-east-1.amazonaws.com`
-is used. `gpg` is required for every `kei upgrade` form. The standalone `install.sh`
-bootstrap installer retains its existing SHA-256-checksum behavior.
+the pinned release-signing public-key fingerprint and check the selected
+archive against the signed SHA-256 and release checksums. The Kei CLI and its
+bundled `kei-proxy` are compared independently: an older or equal target is not
+installed, and a newer installed proxy is kept even when a newer CLI release
+bundles an older proxy. If only the proxy is behind the release pin, the archive
+is downloaded and only the proxy is replaced. `--force` can reinstall an equal
+Kei CLI version, but never downgrades either binary. Explicit older CLI targets
+are rejected. The no-argument spelling remains compatible for latest-release
+installs, but it is not a checksum-only fallback. Every upgrade fails closed if
+the manifest, signature, signer, or checksum is missing or invalid; historical
+releases without signed manifests are not supported by these upgrade commands.
+Neither a notice nor a policy read runs an upgrade; the operator must invoke an
+upgrade command. The current executable's directory must be writable. To use a
+mirror or alternate endpoint, set `AWS_S3_RELEASES_URL_BASE`; otherwise
+`https://kei-cli-releases.s3.us-east-1.amazonaws.com` is used. `gpg` is required
+for every `kei upgrade` form. The standalone `install.sh` bootstrap installer
+retains its existing SHA-256-checksum behavior.
 
 After the binaries are replaced, `kei upgrade` restarts the installed runtime
 service and kei-proxy serve agent, and reports any `kei-proxy serve` process
