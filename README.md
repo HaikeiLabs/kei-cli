@@ -48,7 +48,7 @@ curl -fsSL "https://haikeilabs.com/install.sh" \
 
 # Example: install a specific published kei-proxy release.
 curl -fsSL "https://haikeilabs.com/install.sh" \
-  | sh -s -- --proxy-only -v 0.25.2 -d "$HOME/.local/bin"
+  | sh -s -- --proxy-only -v 0.26.0 -d "$HOME/.local/bin"
 
 # Remove exactly the files the installer recorded (kei, kei-proxy, and the
 # manifest) from the install directory.
