@@ -55,10 +55,9 @@ func releaseTestClient(handler func(string) (int, []byte)) *http.Client {
 }
 
 // releaseTestHandler serves a fake release endpoint. The kei-cli archive
-// carries the kei-proxy pinned for that release; the standalone kei-proxy
-// latest.txt and the published KEI_PROXY_VERSION file report decoy versions so
-// tests can prove upgrade never uses them. Every request is recorded in
-// requested.
+// carries the proxy identified by the published release pin. The standalone
+// kei-proxy latest.txt is a decoy; upgrade uses the kei-cli proxy pin, not the
+// independent latest endpoint. Every request is recorded in requested.
 func releaseTestHandler(keiLatest string, cliArchive []byte, cliSum string, requested *[]string) func(string) (int, []byte) {
 	const base = "https://release.test"
 	return func(url string) (int, []byte) {
@@ -73,7 +72,7 @@ func releaseTestHandler(keiLatest string, cliArchive []byte, cliSum string, requ
 		case project == "kei-cli" && rest == "latest.txt":
 			return 200, []byte(keiLatest)
 		case project == "kei-cli" && rest == "KEI_PROXY_VERSION":
-			return 200, []byte("v0.8.8")
+			return 200, []byte("v0.2.5")
 		case project == "kei-proxy" && rest == "latest.txt":
 			return 200, []byte("0.9.9")
 		}
@@ -138,7 +137,7 @@ func assertFileContains(t *testing.T, path, want string) {
 }
 
 func TestUpgradeAlreadyLatestNoWrite(t *testing.T) {
-	current, proxy := installedPair(t, "0.2.0", "0.2.4")
+	current, proxy := installedPair(t, "0.2.0", "0.2.6")
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	code, stdout, stderr := runTestUpgrade(t, nil, current, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)))
@@ -149,7 +148,7 @@ func TestUpgradeAlreadyLatestNoWrite(t *testing.T) {
 		t.Fatalf("upgrade output = %q", stdout)
 	}
 	assertFileContains(t, current, "kei 0.2.0")
-	assertFileContains(t, proxy, "kei-proxy 0.2.4")
+	assertFileContains(t, proxy, "kei-proxy 0.2.6")
 	for _, u := range requested {
 		if strings.HasSuffix(u, ".tar.gz") {
 			t.Fatalf("no-op upgrade must not download archives, got %q", u)
@@ -518,12 +517,42 @@ func TestUpgradeSkipsPiHintWhenPiNotConfigured(t *testing.T) {
 
 // TestUpgradeAlreadyLatestPrintsPiHint proves even a no-op upgrade tells a Pi
 // user how to update the extension.
+func TestUpgradeOnlyUpdatesProxyWhenKeiIsAlreadyCurrent(t *testing.T) {
+	current, proxy := installedPair(t, "0.2.0", "0.2.4")
+	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
+	var requested []string
+	code, stdout, stderr := runTestUpgrade(t, nil, current, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)))
+	if code != 0 {
+		t.Fatalf("upgrade exit=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "kei 0.2.0 -> 0.2.0, kei-proxy 0.2.4 -> 0.2.5") {
+		t.Fatalf("output=%q", stdout)
+	}
+	assertFileContains(t, current, "kei 0.2.0")
+	assertFileContains(t, proxy, "kei-proxy 0.2.5")
+}
+
+func TestUpgradeLatestKeepsNewerInstalledProxy(t *testing.T) {
+	current, proxy := installedPair(t, "0.1.0", "0.2.6")
+	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
+	var requested []string
+	code, stdout, stderr := runTestUpgrade(t, nil, current, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)))
+	if code != 0 {
+		t.Fatalf("upgrade exit=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "kei 0.1.0 -> 0.2.0") || !strings.Contains(stdout, "kei-proxy 0.2.6 (kept; bundled 0.2.5 is not newer)") {
+		t.Fatalf("output=%q", stdout)
+	}
+	assertFileContains(t, current, "new-binary")
+	assertFileContains(t, proxy, "kei-proxy 0.2.6")
+}
+
 func TestUpgradeAlreadyLatestPrintsPiHint(t *testing.T) {
 	oldPi := piExtensionInstalled
 	piExtensionInstalled = func() bool { return true }
 	defer func() { piExtensionInstalled = oldPi }()
 
-	current, _ := installedPair(t, "0.2.0", "0.2.4")
+	current, _ := installedPair(t, "0.2.0", "0.2.5")
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	code, stdout, stderr := runTestUpgrade(t, nil, current, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)))
@@ -572,8 +601,8 @@ func TestPiExtensionInstalled(t *testing.T) {
 
 func TestUpgradePinnedProxyWins(t *testing.T) {
 	current, proxy := installedPair(t, "0.1.0", "0.2.4")
-	// The latest kei-proxy is 0.9.9 and the published pin file says 0.8.8,
-	// but kei-cli 0.2.0 ships kei-proxy 0.2.5.
+	// The standalone latest kei-proxy endpoint is a decoy; the target release
+	// pin and bundled archive both identify kei-proxy 0.2.5.
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.5"))
 	var requested []string
 	code, stdout, stderr := runTestUpgrade(t, nil, current, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)))
@@ -581,8 +610,8 @@ func TestUpgradePinnedProxyWins(t *testing.T) {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr)
 	}
 	for _, u := range requested {
-		if strings.Contains(u, "/kei-proxy/") || strings.HasSuffix(u, "/KEI_PROXY_VERSION") {
-			t.Fatalf("upgrade must install the proxy bundled with the release, but fetched %q", u)
+		if strings.Contains(u, "/kei-proxy/") {
+			t.Fatalf("upgrade must use the verified bundled proxy, not fetch the standalone release: %q", u)
 		}
 	}
 	if !strings.Contains(stdout, "kei-proxy 0.2.4 -> 0.2.5") {
@@ -591,22 +620,21 @@ func TestUpgradePinnedProxyWins(t *testing.T) {
 	assertFileContains(t, proxy, "kei-proxy 0.2.5")
 }
 
-func TestUpgradeExplicitVersionDowngrade(t *testing.T) {
+func TestUpgradeExplicitVersionDowngradeIsRefused(t *testing.T) {
 	current, proxy := installedPair(t, "0.2.0", "0.2.5")
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "old-binary", "kei-proxy", versionScriptBody("kei-proxy", "0.2.3"))
 	var requested []string
-	code, stdout, stderr := runTestUpgrade(t, []string{"--version", "0.1.0"}, current, releaseTestClient(releaseTestHandler("0.3.0", cliArchive, cliSum, &requested)))
-	if code != 0 {
-		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr)
+	code, _, stderr := runTestUpgrade(t, []string{"--version", "0.1.0"}, current, releaseTestClient(releaseTestHandler("0.3.0", cliArchive, cliSum, &requested)))
+	if code != 1 || !strings.Contains(stderr, "target release 0.1.0 is older than the running version 0.2.0") {
+		t.Fatalf("downgrade exit=%d stderr=%s", code, stderr)
 	}
-	if !strings.Contains(strings.Join(requested, "\n"), "/kei-cli/0.1.0/") {
-		t.Fatalf("expected kei-cli 0.1.0 to be fetched, got %v", requested)
+	for _, url := range requested {
+		if strings.HasSuffix(url, ".tar.gz") {
+			t.Fatalf("older target must not download an archive: %s", url)
+		}
 	}
-	// The proxy is the one pinned for 0.1.0, not the latest release's pin.
-	if !strings.Contains(stdout, "kei 0.2.0 -> 0.1.0, kei-proxy 0.2.5 -> 0.2.3") {
-		t.Fatalf("upgrade output = %q", stdout)
-	}
-	assertFileContains(t, proxy, "kei-proxy 0.2.3")
+	assertFileContains(t, current, "kei 0.2.0")
+	assertFileContains(t, proxy, "kei-proxy 0.2.5")
 }
 
 func TestUpgradeForceReinstall(t *testing.T) {
@@ -617,7 +645,7 @@ func TestUpgradeForceReinstall(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "kei 0.2.0 -> 0.2.0, kei-proxy 0.2.5 -> 0.2.5") {
+	if !strings.Contains(stdout, "kei 0.2.0 -> 0.2.0, kei-proxy 0.2.5 (kept; bundled 0.2.5 is not newer)") {
 		t.Fatalf("upgrade output = %q", stdout)
 	}
 	if data, err := os.ReadFile(current); err != nil || string(data) != "new-binary" {
@@ -642,17 +670,17 @@ func TestUpgradeRefusesOlderLatest(t *testing.T) {
 }
 
 func TestUpgradeReleaseWithoutBundledProxyKeepsProxy(t *testing.T) {
-	current, proxy := installedPair(t, "0.1.0", "0.2.4")
+	current, proxy := installedPair(t, "0.1.0", "0.2.5")
 	cliArchive, cliSum := releaseTestBundle(t, "kei", "new-binary")
 	var requested []string
 	code, stdout, stderr := runTestUpgrade(t, nil, current, releaseTestClient(releaseTestHandler("0.2.0", cliArchive, cliSum, &requested)))
 	if code != 0 {
 		t.Fatalf("upgrade exit = %d, stderr=%s", code, stderr)
 	}
-	if !strings.Contains(stdout, "kei 0.1.0 -> 0.2.0, kei-proxy 0.2.4 (unchanged") {
+	if !strings.Contains(stdout, "kei 0.1.0 -> 0.2.0, kei-proxy 0.2.5 (unchanged") {
 		t.Fatalf("upgrade output = %q", stdout)
 	}
-	assertFileContains(t, proxy, "kei-proxy 0.2.4")
+	assertFileContains(t, proxy, "kei-proxy 0.2.5")
 }
 
 func TestUpgradeReportsLatestReleaseFailure(t *testing.T) {

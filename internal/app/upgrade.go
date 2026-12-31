@@ -123,8 +123,13 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 		return 1
 	}
 
+	pinnedProxyVersion := ""
 	if !explicit {
-		version, err = resolveReleaseVersion(client, base, "kei-cli")
+		if requireSignedManifest {
+			version, err = resolveReleaseVersion(client, base, "kei-cli")
+		} else {
+			version, pinnedProxyVersion, err = upgradeReleaseInfo(client, base)
+		}
 		if err != nil {
 			setReportFailure("download_failed")
 			fmt.Fprintf(stderr, "upgrade failed: resolve latest kei release: %v\n", err)
@@ -175,27 +180,28 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 	if !proxyKnown {
 		runningProxy = "(none)"
 	}
-	// Never "upgrade" to the version that is already running, and never let a
-	// stale latest.txt silently downgrade the running binary.
+	if requireSignedManifest {
+		pinnedProxyVersion = signedProxyVersion
+	}
+	pinnedProxyVersion = strings.TrimPrefix(pinnedProxyVersion, "v")
+	keiComparison := 1
 	if keiKnown {
-		switch compareVersions(version, runningKei) {
-		case 0:
-			proxyMatchesSignedRelease := signedProxyVersion == "" || (proxyKnown && runningProxy == signedProxyVersion)
-			if !*force && proxyMatchesSignedRelease {
-				if requireSignedManifest {
-					report.UpdateTargetState = "applied"
-					report.UpdateErrorCode = ""
-				}
-				fmt.Fprintf(stdout, "kei %s is already the latest release\n", version)
-				printPiUpdateHint(stdout)
-				return 0
-			}
-		case -1:
-			if !explicit {
-				fmt.Fprintf(stderr, "upgrade failed: latest release %s is older than the running version %s; pass --version to install it explicitly\n", version, runningKei)
-				return 1
-			}
+		keiComparison = compareVersions(version, runningKei)
+	}
+	proxyNeedsUpgrade := pinnedProxyVersion != "" && (!proxyKnown || compareVersions(pinnedProxyVersion, runningProxy) > 0)
+	keiNeedsUpgrade := !keiKnown || keiComparison > 0 || (*force && keiComparison == 0)
+	if keiKnown && keiComparison < 0 && (explicit || !proxyNeedsUpgrade) {
+		fmt.Fprintf(stderr, "upgrade failed: target release %s is older than the running version %s\n", version, runningKei)
+		return 1
+	}
+	if !keiNeedsUpgrade && !proxyNeedsUpgrade {
+		if requireSignedManifest {
+			report.UpdateTargetState = "applied"
+			report.UpdateErrorCode = ""
 		}
+		fmt.Fprintf(stdout, "kei %s is already the latest release; kei-proxy %s is not behind its release pin\n", runningKei, runningProxy)
+		printPiUpdateHint(stdout)
+		return 0
 	}
 
 	cliArchiveName := fmt.Sprintf("kei-cli_%s_%s_%s.tar.gz", version, osName, arch)
@@ -216,13 +222,16 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 			return 1
 		}
 	}
-	cliStage, err := extractNamedReleaseBinary(cliArchive, "kei", filepath.Dir(current))
-	if err != nil {
-		setReportFailure("install_failed")
-		fmt.Fprintf(stderr, "upgrade failed: extract kei binary: %v\n", err)
-		return 1
+	var cliStage string
+	if keiNeedsUpgrade {
+		cliStage, err = extractNamedReleaseBinary(cliArchive, "kei", filepath.Dir(current))
+		if err != nil {
+			setReportFailure("install_failed")
+			fmt.Fprintf(stderr, "upgrade failed: extract kei binary: %v\n", err)
+			return 1
+		}
+		defer os.Remove(cliStage)
 	}
-	defer os.Remove(cliStage)
 	// Install the kei-proxy bundled in the target kei-cli archive, as
 	// install.sh does. The release pins it per kei-cli version and the
 	// archive checksum covers it, so it is never the latest kei-proxy release
@@ -236,33 +245,41 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 	}
 	newProxyVersion := runningProxy
 	proxyTransition := runningProxy + " (unchanged; release bundles no kei-proxy)"
+	installProxy := false
 	if bundledProxy {
 		defer os.Remove(proxyStage)
 		proxyVersion, ok := binaryVersion(proxyStage, "kei-proxy")
 		if !ok {
 			proxyVersion = "(unknown)"
 		}
-		if signedProxyVersion != "" && proxyVersion != signedProxyVersion {
+		if pinnedProxyVersion != "" && proxyVersion != pinnedProxyVersion {
 			setReportFailure("verification_failed")
-			fmt.Fprintf(stderr, "upgrade failed: bundled kei-proxy version %s does not match signed manifest version %s\n", proxyVersion, signedProxyVersion)
+			fmt.Fprintf(stderr, "upgrade failed: bundled kei-proxy version %s does not match release pin %s\n", proxyVersion, pinnedProxyVersion)
 			return 1
 		}
-		newProxyVersion = proxyVersion
-		proxyTransition = runningProxy + " -> " + proxyVersion
-	} else if signedProxyVersion != "" {
-		setReportFailure("verification_failed")
-		fmt.Fprintf(stderr, "upgrade failed: archive is missing kei-proxy %s from the signed manifest\n", signedProxyVersion)
-		return 1
-	}
-	if err := os.Rename(cliStage, current); err != nil {
-		setReportFailure("install_failed")
-		if os.IsPermission(err) {
-			setReportFailure("permission_denied")
+		installProxy = !proxyKnown || compareVersions(proxyVersion, runningProxy) > 0
+		if installProxy {
+			newProxyVersion = proxyVersion
+			proxyTransition = runningProxy + " -> " + proxyVersion
+		} else {
+			proxyTransition = fmt.Sprintf("%s (kept; bundled %s is not newer)", runningProxy, proxyVersion)
 		}
-		fmt.Fprintf(stderr, "upgrade failed: replace %s: %v\n", current, err)
+	} else if requireSignedManifest && pinnedProxyVersion != "" {
+		setReportFailure("verification_failed")
+		fmt.Fprintf(stderr, "upgrade failed: archive is missing kei-proxy %s from the signed manifest\n", pinnedProxyVersion)
 		return 1
 	}
-	if bundledProxy {
+	if keiNeedsUpgrade {
+		if err := os.Rename(cliStage, current); err != nil {
+			setReportFailure("install_failed")
+			if os.IsPermission(err) {
+				setReportFailure("permission_denied")
+			}
+			fmt.Fprintf(stderr, "upgrade failed: replace %s: %v\n", current, err)
+			return 1
+		}
+	}
+	if installProxy {
 		if err := os.Rename(proxyStage, proxyPath); err != nil {
 			setReportFailure("install_failed")
 			if os.IsPermission(err) {
@@ -276,7 +293,11 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 		report.UpdateTargetState = "applied"
 		report.UpdateErrorCode = ""
 	}
-	fmt.Fprintf(stdout, "kei %s -> %s, kei-proxy %s\n", runningKei, version, proxyTransition)
+	newKeiVersion := runningKei
+	if keiNeedsUpgrade {
+		newKeiVersion = version
+	}
+	fmt.Fprintf(stdout, "kei %s -> %s, kei-proxy %s\n", runningKei, newKeiVersion, proxyTransition)
 	// The service (if installed) still runs the pre-upgrade binaries until it
 	// is restarted; do that now. A no-op upgrade returned earlier, so this only
 	// runs after the binaries were actually replaced.
@@ -284,7 +305,7 @@ func runUpgradeCommandMode(args []string, stdout, stderr io.Writer, client *http
 		setReportFailure("restart_failed")
 		fmt.Fprintf(stderr, "warning: could not restart the Kei runtime service: %v\n", err)
 	} else if restarted {
-		fmt.Fprintf(stdout, "Restarted the Kei runtime service; it now runs kei %s / kei-proxy %s.\n", version, newProxyVersion)
+		fmt.Fprintf(stdout, "Restarted the Kei runtime service; it now runs kei %s / kei-proxy %s.\n", newKeiVersion, newProxyVersion)
 	}
 	// The kei-proxy serve agent (if installed) also still runs the pre-upgrade
 	// binary until it is restarted; do that now, the same way the runtime
