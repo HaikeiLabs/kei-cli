@@ -510,14 +510,37 @@ func TestBotInitTakenNameError(t *testing.T) {
 	}
 }
 
-func TestConnectCredentialFailureIdentifiesInstallation(t *testing.T) {
-	server, store := connectConsole(t)
-	t.Setenv("HOME", t.TempDir())
-	steps := recordingConnectSteps(&[]string{})
-	steps.issueCredential = func(*connectFlow) error { return fmt.Errorf("credential failed") }
-	var stdout, stderr bytes.Buffer
-	code := runConnectCommand([]string{"codex", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, steps)
-	if code != 1 || !strings.HasSuffix(stderr.String(), "kei bot delete 11111111-1111-1111-1111-111111111111\n") {
-		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+// TestConnectFailureNamesCleanupCommands: a delete is refused until the
+// credential is revoked, so the hint names both commands in that order.
+func TestConnectFailureNamesCleanupCommands(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	fail := func(*connectFlow) error { return fmt.Errorf("step failed") }
+	for _, tc := range []struct {
+		step     string
+		breakIt  func(*connectSteps)
+		wantHint bool
+	}{
+		{"bot init", func(s *connectSteps) { s.initInstallation = fail }, false},
+		{"credential", func(s *connectSteps) { s.issueCredential = fail }, true},
+		{"setup", func(s *connectSteps) { s.setup = fail }, true},
+		// The configuration is saved by now, so a re-run resumes.
+		{"runtime bootstrap", func(s *connectSteps) { s.bootstrap = fail }, false},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			server, store := connectConsole(t)
+			t.Setenv("HOME", t.TempDir())
+			steps := recordingConnectSteps(&[]string{})
+			tc.breakIt(&steps)
+			var stdout, stderr bytes.Buffer
+			code := runConnectCommand([]string{"codex", "--yes"}, &stdout, &stderr, strings.NewReader(""), server.Client(), store, steps)
+			want := "connect: " + tc.step + ": step failed\n"
+			if tc.wantHint {
+				want += "Installation " + id + " was created; inspect it with kei bot list. If it is not needed, remove it with these commands, in this order:\n" +
+					"  kei bot revoke " + id + "\n  kei bot delete " + id + "\n"
+			}
+			if code != 1 || !strings.HasSuffix(stderr.String(), want) {
+				t.Fatalf("exit = %d, stderr = %q, want suffix %q", code, stderr.String(), want)
+			}
+		})
 	}
 }

@@ -55,6 +55,9 @@ func runBotDeleteCommand(args []string, stdout, stderr io.Writer, stdin io.Reade
 	}
 	if statusCode != http.StatusOK && statusCode != http.StatusNoContent {
 		fmt.Fprintf(stderr, "bot delete: %s (HTTP %d)\n", apiErrorMessage(body), statusCode)
+		if statusCode == http.StatusConflict {
+			fmt.Fprintf(stderr, "Revoke its credential first: kei bot revoke %s\n", pos[0])
+		}
 		return 1
 	}
 	if *jsonOutput {
