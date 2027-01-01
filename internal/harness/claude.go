@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/HaikeiLabs/kei-cli/internal/harnesspaths"
 )
@@ -29,7 +30,96 @@ var claudeSyntax = nativeSyntax{
 		}
 		return "Bash(" + prefix + ":*)"
 	},
-	skills: true,
+	skills:       true,
+	pathDeny:     claudePathDeny,
+	reportDenies: true,
+}
+
+// claudePathDeny renders a path: deny as Claude Code file rules, Read(...)
+// for reading and Edit(...) for changing the file. Claude Code reads the
+// pattern as a gitignore pattern, where a match on a directory also covers
+// everything below it, so the rules can deny more than the Kei target but
+// never less. That is also why there is no counterpart for permits.
+//
+// It returns nil when the target names no fixed file (a relative path), or
+// holds a character that is literal in Kei but may not be in a file rule.
+func claudePathDeny(glob string) []string {
+	if glob == "**" || strings.HasPrefix(glob, "**/") {
+		glob = "/" + glob // Kei's leading ** starts at the root.
+	}
+	if glob == "*" {
+		glob = "/**"
+	}
+	anchor, rest := "//", strings.TrimPrefix(glob, "/")
+	if strings.HasPrefix(glob, "~/") {
+		anchor, rest = "~/", glob[len("~/"):]
+	} else if !strings.HasPrefix(glob, "/") {
+		return nil
+	}
+	rest = strings.TrimRight(rest, "/")
+
+	var segments []string
+	for _, segment := range strings.Split(rest, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return nil
+		}
+		if segment != "**" {
+			// Kei reads a run of stars inside a segment as one.
+			for strings.Contains(segment, "**") {
+				segment = strings.ReplaceAll(segment, "**", "*")
+			}
+		} else if n := len(segments); n > 0 && segments[n-1] == "**" {
+			continue
+		}
+		segments = append(segments, segment)
+	}
+	pattern := strings.Join(segments, "/")
+	directory, subtree := strings.CutSuffix(pattern, "/**")
+	if !claudeLiteralPattern(pattern) || !claudeLiteralPattern(directory) {
+		return nil
+	}
+
+	patterns := []string{anchor + pattern}
+	if subtree {
+		// Kei's /** includes the directory itself, a file rule's does not.
+		patterns = append(patterns, anchor+directory)
+	}
+	var rules []string
+	for _, p := range patterns {
+		rules = append(rules, "Read("+p+")", "Edit("+p+")")
+	}
+	if anchor+pattern == "//**" {
+		// The bare names also cover calls that carry no path.
+		rules = append(rules, "Read", "Edit")
+	}
+	return rules
+}
+
+// claudeLiteralPattern reports whether Claude Code reads every character of
+// pattern other than * and / literally. Its documentation describes no way to
+// escape the others, so a pattern that holds one is not written.
+func claudeLiteralPattern(pattern string) bool {
+	if strings.ContainsAny(pattern, `[]?\`) || strings.ContainsFunc(pattern, unicode.IsControl) {
+		return false
+	}
+	// A comment or a negation, a Bash prefix rule, trailing space (ignored).
+	if strings.HasPrefix(pattern, "#") || strings.HasPrefix(pattern, "!") ||
+		strings.Contains(pattern, ":*") || strings.TrimRightFunc(pattern, unicode.IsSpace) != pattern {
+		return false
+	}
+	open := 0
+	for _, r := range pattern {
+		switch r {
+		case '(':
+			open++
+		case ')':
+			open--
+		}
+		if open < 0 {
+			return false
+		}
+	}
+	return open == 0
 }
 
 func (claudeCode) Kind() string        { return claudeSyntax.kind }
@@ -377,6 +467,12 @@ func (claudeCode) ImportRules(env Env, path string) ([]Rule, error) {
 	}
 	var rules []Rule
 	add := func(entry, effect string) {
+		if isClaudeFileRule(entry) {
+			// A path: policy governs reading and changing alike, so a rule
+			// for only one of them would come back wider.
+			rules = append(rules, Rule{Native: entry, SkipReason: "file rules are not imported"})
+			return
+		}
 		if rule, ok := claudeEntryToRule(entry, effect); ok {
 			rules = append(rules, rule)
 		} else {
@@ -396,6 +492,12 @@ func (claudeCode) ImportRules(env Env, path string) ([]Rule, error) {
 		add(entry, "deny")
 	}
 	return rules, nil
+}
+
+// isClaudeFileRule reports whether entry is a Read or Edit permission rule.
+func isClaudeFileRule(entry string) bool {
+	tool, _, _ := strings.Cut(entry, "(")
+	return tool == "Read" || tool == "Edit"
 }
 
 func claudeEntryToRule(entry, effect string) (Rule, bool) {
