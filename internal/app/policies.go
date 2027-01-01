@@ -783,9 +783,10 @@ connector; without one the tool call is allowed but gets no credential.
 When the workspace has exactly one connector it is used by default. Use
 --capability and --resource with --connector to scope one harness-tool
 operation to one exact opaque resource string.
+A path: target must start with /, ~/ or **.
 
 Examples:
-  kei policy create --workspace Main --group Engineering --deny 'path:*.env'
+  kei policy create --workspace Main --group Engineering --deny 'path:**/*.env'
   kei policy create --workspace Main --group db-readers --allow tool:mysql_query --connector mysql-seed
   kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector
   kei policy create --workspace Main --group autogroup:member --allow tool:github.create_fix_pr --connector github --capability github.git.trees.create --resource repos/HaikeiLabs/kei-console`

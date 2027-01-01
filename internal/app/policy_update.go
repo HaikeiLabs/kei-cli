@@ -20,7 +20,7 @@ Sends only the fields you change: --allow or --deny replaces the rule's
 target and effect, --enabled turns it on or off. POLICY is an ID or name.
 
 Examples:
-  kei policy update deny-env --deny 'path:*.env' --workspace Main
+  kei policy update deny-env --deny 'path:**/*.env' --workspace Main
   kei policy update allow-git --enabled false --workspace Main`
 
 // runPolicyUpdate is PATCH .../policies/{id} with an update_mask naming only
@@ -126,7 +126,7 @@ prints the decision, the deciding rule and the rules it outranked. Use
 kei policy test for a call with agent, connector or tool-argument context.
 
 Examples:
-  kei policy explain --as group:Engineering 'path:*.env' --workspace Main
+  kei policy explain --as group:Engineering 'path:**/*.env' --workspace Main
   kei policy explain --as autogroup:member shell:git --workspace Main --json`
 
 // policyDecision is the response of policies:test and policies:explain.

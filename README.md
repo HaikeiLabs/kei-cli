@@ -739,17 +739,17 @@ redacted.
 
 ```sh
 kei policy list --workspace Main
-kei policy create --workspace Main --group Engineering --deny 'path:*.env'
+kei policy create --workspace Main --group Engineering --deny 'path:**/*.env'
 kei policy create --workspace Main --group db-readers --allow tool:mysql_query --connector mysql-seed
 kei policy create --workspace Main --group db-readers --allow tool:web_search --no-connector
-kei policy test --workspace Main --as group:Engineering 'path:*.env'
+kei policy test --workspace Main --as group:Engineering 'path:**/*.env'
 kei policy test --workspace Main --as user:USER_ID --connector linear --capability create_issue \
   --resource-id issue-123 'tool:create_issue'
 kei policy test --workspace Main --as user:USER_ID \
   --tool-args '{"title":"Fix login"}' 'tool:linear_create_issue'
-kei policy update deny-env --deny 'path:*.env' --workspace Main   # ID or name
+kei policy update deny-env --deny 'path:**/*.env' --workspace Main   # ID or name
 kei policy update allow-git --enabled false --workspace Main
-kei policy explain --as group:Engineering 'path:*.env' --workspace Main
+kei policy explain --as group:Engineering 'path:**/*.env' --workspace Main
 kei policy file --workspace Main --out policy.hujson     # read-only HuJSON export
 kei policy delete deny-env --workspace Main --yes        # ID or name
 kei policy migration-report --workspace Main               # read-only dry run (ADR-038)
@@ -757,6 +757,8 @@ kei policy migration-report --workspace Main               # read-only dry run (
 # An agent gets access through group membership (kei policy create --group), not a per-policy scope.
 # --agent-id is deprecated and ignored.
 ```
+
+A `path:` target must start with `/`, `~/` or `**`.
 
 `kei policy test` answers what the runtime decides for a call: `--as` takes a
 real subject (`user:ID`, `sp:ID`, `agent:ID`, `group:ID`, `autogroup:member`,
