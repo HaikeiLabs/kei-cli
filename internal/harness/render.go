@@ -65,6 +65,13 @@ type nativeSyntax struct {
 	// native entry as not enforceable (Cursor's permission model fails
 	// closed, HAI-882) instead of letting the harness ask about them.
 	enforceAll bool
+	// pathDeny, when set, renders a path: deny into native file rules. It
+	// returns nil for a target the native rules cannot express. A harness
+	// with pathDeny gets no path: permits; they are reported.
+	pathDeny func(glob string) []string
+	// reportDenies reports every deny without a native form as not
+	// enforceable. Permits stay silent: the harness asks.
+	reportDenies bool
 }
 
 func rawShellEntry(prefix string) string { return prefix }
@@ -214,9 +221,24 @@ func nativePermissionEntries(s nativeSyntax, harnessID string, harness *policybu
 				continue
 			}
 		}
+		if glob, ok := strings.CutPrefix(dst, "path:"); ok && s.pathDeny != nil {
+			var denies []string
+			if string(e.Effect) == "deny" {
+				denies = s.pathDeny(glob)
+			}
+			if len(denies) == 0 {
+				out.Unenforceable = append(out.Unenforceable, policyDisplayName(p)+" ("+dst+")")
+			}
+			for _, deny := range denies {
+				if !slices.Contains(out.Denies, deny) {
+					out.Denies = append(out.Denies, deny)
+				}
+			}
+			continue
+		}
 		entry := nativeEntry(s, kind, dst, string(e.Effect))
 		if entry == "" {
-			if s.enforceAll {
+			if s.enforceAll || s.reportDenies && string(e.Effect) == "deny" && !otherHarnessTool(kind, dst) {
 				out.Unenforceable = append(out.Unenforceable, policyDisplayName(p)+" ("+dst+")")
 			}
 			continue
@@ -250,6 +272,14 @@ func nativePermissionEntries(s nativeSyntax, harnessID string, harness *policybu
 	sort.Strings(out.Unenforceable)
 	sort.Strings(out.Withheld)
 	return out
+}
+
+// otherHarnessTool reports whether dst names a tool of a known harness kind
+// other than kind, which a session of kind cannot call.
+func otherHarnessTool(kind, dst string) bool {
+	name, ok := strings.CutPrefix(dst, "tool:")
+	toolKind, _, dotted := strings.Cut(name, ".")
+	return ok && dotted && toolKind != kind && harnessmatch.ValidKind(toolKind)
 }
 
 // nativeEntry maps a dst pattern and effect to a native syntax string for
