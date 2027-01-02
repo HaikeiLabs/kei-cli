@@ -179,7 +179,7 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		addHarness:      addHarness,
 		workspaceID:     workspaceID,
 		configPath:      configPath,
-		controlPlaneURL: baseURL,
+		controlPlaneURL: connectControlPlaneURL(baseURL),
 		stdin:           stdin,
 		interactive:     interactive,
 		yes:             *yes,
@@ -268,6 +268,16 @@ func connectInstallationName() string {
 func connectConfigComplete(path string) bool {
 	config, err := loadRuntimeConfig(path)
 	return err == nil && config.RuntimeToken != ""
+}
+
+// connectControlPlaneURL returns the runtime control-plane URL for a normalized
+// login URL. The hosted service serves runtime calls on a host of its own; any
+// other login host is expected to serve both.
+func connectControlPlaneURL(loginURL string) string {
+	if strings.EqualFold(loginURL, defaultKeiWebURL) {
+		return defaultRuntimeControlPlaneURL
+	}
+	return loginURL
 }
 
 // connectServiceInstalled reports whether the runtime service definition exists.
