@@ -709,6 +709,9 @@ func TestBotDeletePrints409MessagePlainly(t *testing.T) {
 	if !strings.Contains(stderr.String(), "409") {
 		t.Fatalf("409 status not shown: %q", stderr.String())
 	}
+	if !strings.HasSuffix(stderr.String(), "\nRevoke its credential first; this stops the installation at once: kei bot revoke "+installationID+"\n") {
+		t.Fatalf("revoke command not named: %q", stderr.String())
+	}
 }
 
 func TestBotDeleteJSONOutputPrintsAPIResponse(t *testing.T) {

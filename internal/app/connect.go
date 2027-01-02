@@ -194,11 +194,12 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 		}
 		if err := steps.issueCredential(flow); err != nil {
 			fmt.Fprintf(stderr, "connect: credential: %v\n", err)
-			fmt.Fprintf(stderr, "Installation %s was created; inspect it with kei bot list. If it is not needed, remove it with kei bot delete %s\n", flow.installationID, flow.installationID)
+			printInstallationCleanup(stderr, flow.installationID)
 			return 1
 		}
 		if err := steps.setup(flow); err != nil {
 			fmt.Fprintf(stderr, "connect: setup: %v\n", err)
+			printInstallationCleanup(stderr, flow.installationID)
 			return 1
 		}
 	}
@@ -225,6 +226,12 @@ func runConnect(args []string, stdout, stderr io.Writer, stdin io.Reader, intera
 	fmt.Fprintf(stdout, "Connected %s to Kei.\n", harnessName)
 	steps.ownerConnections(flow)
 	return 0
+}
+
+// printInstallationCleanup tells how to remove an installation that a failed
+// connect left behind. A delete is refused until the credential is revoked.
+func printInstallationCleanup(stderr io.Writer, id string) {
+	fmt.Fprintf(stderr, "Installation %s was created; inspect it with kei bot list. If it is not needed, remove it with these commands, in this order. Revoking stops the installation at once.\n  kei bot revoke %s\n  kei bot delete %s\n", id, id, id)
 }
 
 // connectHarnessKind maps a user-facing harness name to the harness kind the
